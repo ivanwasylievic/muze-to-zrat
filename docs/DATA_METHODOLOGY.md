@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.1, 2026-12-10 |
-| Autor | Claude (příprava databáze, IKu Studio) |
+| Verze | 0.2, 2026-12-10 |
+| Autor | Claude (návrh); Dot (technická revize, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -14,7 +14,7 @@ Dokument **neobsahuje žádný verdikt o bezpečnosti** a nesmí se tak číst. 
 
 ## 1. Zásady
 
-1. Hodnotí se **jeden přesný druh zvířete × jedna přesná forma položky** (surovina, část rostliny, úprava). Mezi druhy se verdikt nepřenáší.
+1. Hodnotí se **jeden přesný druh zvířete × jedna přesná forma položky** (surovina, část rostliny, úprava a cesta expozice). Mezi druhy se verdikt nepřenáší.
 2. **Chybějící informace neznamená bezpečí.** Totéž platí pro „není v seznamu jedovatých“.
 3. „Netoxické“ **neznamená** „vhodné jako krmivo“. Toxicita, výživová nevhodnost a mechanické riziko se evidují zvlášť.
 4. Verdikt a stav schválení jsou dvě nezávislé věci.
@@ -45,14 +45,14 @@ Rozšíření proti modelu v `CLAUDE.md`: důkaz je rozdělen na **zdroj** (`sou
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE species (
-  species_id      TEXT PRIMARY KEY,           -- stabilní, jazykově nezávislé, např. 'sp_0001'
+  species_id      TEXT NOT NULL PRIMARY KEY,           -- stabilní, jazykově nezávislé, např. 'sp_0001'
   scientific_name TEXT NOT NULL UNIQUE,
   name_cs         TEXT NOT NULL,
   name_en         TEXT NOT NULL
 );
 
 CREATE TABLE item (
-  item_id         TEXT PRIMARY KEY,           -- např. 'it_000001', nikdy se nerecykluje
+  item_id         TEXT NOT NULL PRIMARY KEY,           -- např. 'it_000001', nikdy se nerecykluje
   item_type       TEXT NOT NULL CHECK (item_type IN ('food','plant','substance','object')),
   name_cs         TEXT NOT NULL,
   name_en         TEXT NOT NULL,
@@ -70,33 +70,36 @@ CREATE TABLE item_alias (
 );
 
 CREATE TABLE item_form (
-  form_id     TEXT PRIMARY KEY,
+  form_id     TEXT NOT NULL PRIMARY KEY,
   item_id     TEXT NOT NULL REFERENCES item,
-  part        TEXT NOT NULL DEFAULT 'whole',  -- list, semeno, pecka, slupka, cibule…
-  preparation TEXT NOT NULL DEFAULT 'raw',    -- syrové, vařené, sušené, koncentrát…
-  UNIQUE (item_id, part, preparation)
+  part        TEXT NOT NULL CHECK (length(trim(part)) > 0),
+  preparation TEXT NOT NULL CHECK (length(trim(preparation)) > 0),
+  exposure_route TEXT NOT NULL CHECK (length(trim(exposure_route)) > 0),
+  UNIQUE (item_id, part, preparation, exposure_route)
 );
 
 CREATE TABLE assessment (
-  assessment_id  TEXT PRIMARY KEY,
+  assessment_id  TEXT NOT NULL PRIMARY KEY,
   species_id     TEXT NOT NULL REFERENCES species,
   form_id        TEXT NOT NULL REFERENCES item_form,
-  version        INTEGER NOT NULL DEFAULT 1,
+  version        INTEGER NOT NULL DEFAULT 1 CHECK (typeof(version) = 'integer' AND version > 0),
   verdict        TEXT NOT NULL DEFAULT 'unknown'
                  CHECK (verdict IN ('safe_conditional','caution','unsafe','unknown')),
-  unknown_reason TEXT CHECK (unknown_reason IN ('not_researched','insufficient','conflicting')),
+  unknown_reason TEXT DEFAULT 'not_researched'
+                 CHECK (unknown_reason IN ('not_researched','insufficient','conflicting')),
   cross_species_warning INTEGER NOT NULL DEFAULT 0 CHECK (cross_species_warning IN (0,1)),
   workflow_state TEXT NOT NULL DEFAULT 'draft'
                  CHECK (workflow_state IN ('draft','source_checked','vet_approved','rejected','withdrawn')),
-  review_due     TEXT,
+  review_due     TEXT CHECK (review_due IS NULL OR date(review_due, '+0 days') IS review_due),
   UNIQUE (species_id, form_id, version),
-  CHECK ((verdict = 'unknown') = (unknown_reason IS NOT NULL))
+  CHECK ((verdict = 'unknown') = (unknown_reason IS NOT NULL)),
+  CHECK (cross_species_warning = 0 OR verdict = 'unknown')
 );
 
 CREATE TABLE assessment_text (
   assessment_id TEXT NOT NULL REFERENCES assessment,
   lang          TEXT NOT NULL CHECK (lang IN ('cs','en')),
-  explanation   TEXT NOT NULL,
+  explanation   TEXT NOT NULL CHECK (length(trim(explanation)) > 0),
   restrictions  TEXT,                         -- podmínky, množství jen s doloženým zdrojem
   PRIMARY KEY (assessment_id, lang)
 );
@@ -111,7 +114,7 @@ CREATE TABLE assessment_hazard (
 );
 
 CREATE TABLE source (
-  source_id   TEXT PRIMARY KEY,
+  source_id   TEXT NOT NULL PRIMARY KEY,
   source_type TEXT NOT NULL CHECK (source_type IN
               ('peer_reviewed','vet_reference','poison_centre','nutrition_guideline','official_database','other')),
   title       TEXT NOT NULL,
@@ -125,69 +128,109 @@ CREATE TABLE source (
 );
 
 CREATE TABLE claim (
-  claim_id       TEXT PRIMARY KEY,
+  claim_id       TEXT NOT NULL PRIMARY KEY,
   source_id      TEXT NOT NULL REFERENCES source,
   species_tested TEXT NOT NULL,               -- druh uvedený ve zdroji
-  item_tested    TEXT NOT NULL,               -- forma uvedená ve zdroji
+  item_tested    TEXT NOT NULL,               -- forma a cesta expozice uvedené ve zdroji
+  matched_species_id TEXT REFERENCES species, -- vyplnit až po kontrole přesné shody
+  matched_form_id    TEXT REFERENCES item_form,
+  evidence_group     TEXT CHECK (evidence_group IS NULL OR length(trim(evidence_group)) > 0),
   summary        TEXT NOT NULL,               -- vlastní slova, ne opis
   locator        TEXT NOT NULL,               -- kapitola, strana, sekce, abstrakt
   evidence_kind  TEXT NOT NULL CHECK (evidence_kind IN
                  ('experimental','case_report','case_series','review','guideline','database_entry','expert_statement')),
   access_level   TEXT NOT NULL CHECK (access_level IN ('full_text','abstract','snippet','unavailable')),
-  date_accessed  TEXT NOT NULL,
-  verified_by    TEXT                         -- NULL = neověřeno
+  date_accessed  TEXT NOT NULL CHECK (date(date_accessed, '+0 days') IS date_accessed),
+  verified_by    TEXT CHECK (verified_by IS NULL OR length(trim(verified_by)) > 0)                         -- NULL = neověřeno
 );
 
 CREATE TABLE assessment_claim (
   assessment_id TEXT NOT NULL REFERENCES assessment,
   claim_id      TEXT NOT NULL REFERENCES claim,
   relation      TEXT NOT NULL CHECK (relation IN ('supports','contradicts','context')),
-  directness    TEXT NOT NULL CHECK (directness IN ('same_species','other_species')),
   PRIMARY KEY (assessment_id, claim_id)
 );
 
 CREATE TABLE evidence_gap (
-  gap_id        TEXT PRIMARY KEY,
+  gap_id        TEXT NOT NULL PRIMARY KEY,
   assessment_id TEXT NOT NULL REFERENCES assessment,
   description   TEXT NOT NULL,
   resolved      INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0,1))
 );
 
 CREATE TABLE review (
-  review_id     TEXT PRIMARY KEY,
+  review_id     TEXT NOT NULL PRIMARY KEY,
   assessment_id TEXT NOT NULL REFERENCES assessment,
   role          TEXT NOT NULL CHECK (role IN ('source_check','veterinary')),
-  reviewer      TEXT NOT NULL,
+  reviewer      TEXT NOT NULL CHECK (length(trim(reviewer)) > 0),
   qualification TEXT,
   decision      TEXT NOT NULL CHECK (decision IN ('approve','return','reject')),
-  review_date   TEXT NOT NULL,
+  review_date   TEXT NOT NULL CHECK (date(review_date, '+0 days') IS review_date),
   note          TEXT,
-  CHECK (role <> 'veterinary' OR qualification IS NOT NULL)
+  CHECK (role <> 'veterinary' OR (qualification IS NOT NULL AND length(trim(qualification)) > 0))
 );
 
 CREATE TABLE content_release (
-  release_id   TEXT PRIMARY KEY,
+  release_id   TEXT NOT NULL PRIMARY KEY,
   created_date TEXT NOT NULL,
   approved_by  TEXT NOT NULL
 );
 
--- Do produkčního exportu smí jen to, co vrátí tento pohled.
+-- Ke shodě nestačí příznak: ověřený druh, forma a cesta expozice musejí souhlasit.
+CREATE VIEW v_direct_support AS
+SELECT a.assessment_id, c.source_id, c.evidence_group
+FROM assessment a
+JOIN assessment_claim ac USING (assessment_id)
+JOIN claim c USING (claim_id)
+WHERE ac.relation = 'supports'
+  AND c.access_level = 'full_text' AND c.verified_by IS NOT NULL
+  AND c.matched_species_id = a.species_id AND c.matched_form_id = a.form_id;
+
+-- Technická brána exportu, nikoli náhrada odborného rozhodnutí.
 CREATE VIEW v_publishable AS
 SELECT a.* FROM assessment a
 WHERE a.workflow_state = 'vet_approved'
-  AND EXISTS (SELECT 1 FROM review r
-              WHERE r.assessment_id = a.assessment_id
-                AND r.role = 'veterinary' AND r.decision = 'approve')
+  AND a.review_due >= date('now')  -- UTC, včetně posledního dne platnosti
+  AND EXISTS (
+    SELECT 1 FROM review r
+    WHERE r.assessment_id = a.assessment_id AND r.role = 'veterinary'
+      AND r.decision = 'approve' AND r.review_date <= date('now')
+      AND a.review_due >= r.review_date
+      AND NOT EXISTS (
+        SELECT 1 FROM review newer
+        WHERE newer.assessment_id = r.assessment_id AND newer.role = 'veterinary'
+          AND (newer.review_date > r.review_date
+               OR (newer.review_date = r.review_date AND newer.decision <> 'approve'))
+      )
+  )
   AND (SELECT COUNT(*) FROM assessment_text t WHERE t.assessment_id = a.assessment_id) = 2
-  AND (a.verdict = 'unknown' OR EXISTS (
-        SELECT 1 FROM assessment_claim ac JOIN claim c USING (claim_id)
-        WHERE ac.assessment_id = a.assessment_id AND ac.relation = 'supports'
-          AND c.access_level = 'full_text' AND c.verified_by IS NOT NULL))
+  AND (
+    a.verdict = 'unknown'
+    OR (
+      EXISTS (SELECT 1 FROM v_direct_support d WHERE d.assessment_id = a.assessment_id)
+      AND (a.verdict <> 'safe_conditional' OR (
+        (SELECT COUNT(DISTINCT source_id) FROM v_direct_support d
+         WHERE d.assessment_id = a.assessment_id AND d.evidence_group IS NOT NULL) >= 2
+        AND (SELECT COUNT(DISTINCT evidence_group) FROM v_direct_support d
+             WHERE d.assessment_id = a.assessment_id) >= 2
+        AND (SELECT COUNT(*) FROM assessment_text t
+             WHERE t.assessment_id = a.assessment_id AND length(trim(t.restrictions)) > 0) = 2
+        AND NOT EXISTS (SELECT 1 FROM assessment_claim c
+                        WHERE c.assessment_id = a.assessment_id AND c.relation = 'contradicts')
+        AND NOT EXISTS (SELECT 1 FROM evidence_gap g
+                        WHERE g.assessment_id = a.assessment_id AND g.resolved = 0)
+      ))
+    )
+  )
   AND a.version = (SELECT MAX(b.version) FROM assessment b
                    WHERE b.species_id = a.species_id AND b.form_id = a.form_id);
 ```
 
-Pohled hlídá jen minimum. Pravidla z kap. 3 (počet a nezávislost zdrojů, druhová shoda) musí navíc kontrolovat exportní skript a recenzent.
+Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z názvu nebo z příznaku u odkazu. Jiná část, úprava nebo cesta expozice musí být u posuzované formy pouze kontext, ne podpora verdiktu. `evidence_group` označuje původní nezávislý soubor dat, nikoli web či článek. Stejná studie nebo stejný soubor zvířat dostanou stejnou skupinu i při více zdrojích; bez ověření původu nevyplňovat.
+
+Při více veterinárních rozhodnutích rozhoduje nejnovější datum. Konflikt v témže dni blokuje export a vyžaduje nové doložené rozhodnutí. Budoucí rozhodnutí, chybějící nebo propadlá platnost blokují export. Platnost stanoví recenzent; návrh intervalu je v kap. 5.2. Změny důkazů, verdiktu, překladu nebo podmínek po schválení patří do nové verze, ne do tiché editace schválené verze. Tento invariant musí vynutit budoucí editor a export; přímé SQLite zápisy jej samy nevynucují.
+
+Exportér musí výslovně číst jen `v_publishable` v jedné transakci, nikoli kopírovat pracovní databázi, a zaznamenat datum a seznam verzí v exportu. Před publikací musí ověřit správné použití skupin důkazů, odborné posouzení rozporů, shodu překladů a schválení vlastníkem. Pohled sám neprokazuje odbornost ani bezpečnost. Reprodukovatelná technická kontrola: `python3 tests/test_data_methodology.py` z kořene repozitáře; pouze fiktivní záznamy, žádný export skutečných verdiktů.
 
 Pozn.: pokud je nejnovější verze hodnocení teprve rozpracovaná nebo stažená, pohled nevrátí ani starší schválenou verzi. Je to záměr – aplikace pak ukáže „neznámé“.
 
@@ -209,7 +252,7 @@ Barvu vždy doprovází text a ikona.
 
 | Verdikt | Barva | Minimální podmínky |
 |---|---|---|
-| `safe_conditional` | zelená | pozitivní doklad vhodnosti pro **tento druh**; aspoň 2 nezávislé zdroje, z toho aspoň 1 druhově specifický; žádný věrohodný protichůdný důkaz; uvedené podmínky |
+| `safe_conditional` | zelená | pozitivní doklad vhodnosti pro **tento druh**; aspoň 2 nezávislé důkazní skupiny z nejméně 2 přečtených zdrojů přímo pro tento druh, formu a cestu expozice; žádný věrohodný protichůdný důkaz; uvedené podmínky |
 | `caution` | oranžová | doložené riziko závislé na množství, části, úpravě, věku nebo zdraví, nebo doložené mechanické či výživové omezení pro tento druh |
 | `unsafe` | červená | aspoň 1 věrohodný, přečtený a druhově specifický zdroj dokládající závažné riziko |
 | `unknown` | šedá | vše ostatní |
@@ -223,7 +266,7 @@ Asymetrie je záměrná: na „bezpečné“ je potřeba víc důkazů než na �
 1. Je položka jednoznačně určena (taxon, část, úprava)? Pokud ne, nehodnotit.
 2. Existuje druhově specifický důkaz závažné újmy? → `unsafe`.
 3. Existuje druhově specifický důkaz podmíněného rizika? → `caution`.
-4. Rozcházejí se věrohodné zdroje? → `unknown` / `conflicting`. Rozpor se nikdy neřeší většinou hlasů směrem k zelené.
+4. Rozcházejí se věrohodné zdroje? Pokud jejich rozpor nelze odborně vyřešit, ponechat `unknown` / `conflicting`. Kroky 2 a 3 jsou návrhy k revizi; závažné varování se nezamlčí a rozpor se neřeší hlasováním směrem k zelené.
 5. Existuje jen důkaz újmy u jiného druhu? → `unknown` / `insufficient` + `cross_species_warning`.
 6. Splňuje položka všechny podmínky pro zelenou? → `safe_conditional`.
 7. Jinak `unknown` / `insufficient`.

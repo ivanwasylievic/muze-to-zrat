@@ -8,10 +8,10 @@ Claude při ručním spuštění přečte TASK_QUEUE.md a CLAUDE.md z main. Zpra
 DONE (dodání návrhu, nikoli veterinární schválení). Claude vytvořil docs/DATA_METHODOLOGY.md ve větvi claude-task-001.
 
 ## T002 — Technická revize
-REVIEW. Dot vytvořil verzi 0.2 a tests/test_data_methodology.py ve větvi claude-task-001. Existence obou souborů ověřena, úspěšnost testů touto kontrolou nepotvrzena. Dot ověří testy a uzavře revizi nebo připraví opravu; neregenerovat již hotovou práci.
+DONE (technická revize, nikoli veterinární schválení). Verze 0.2 a `tests/test_data_methodology.py` jsou na `claude-task-001`, revize [`0a9415d`](https://github.com/ivanwasylievic/muze-to-zrat/commit/0a9415d562b820025a77215016208abcfae73f4b). Všech 20 testů SQLite na fiktivních datech prošlo příkazem `python3 tests/test_data_methodology.py`; oba soubory ověřeny na GitHubu. Neopakovat tento úkol.
 
 ## T003 — Nezávislá kontrola revize 0.2
-READY. Před zahájením zkontroluj, zda koordinátor nezměnil stav nebo zadání. Vstup: aktuální claude-task-001. Výstup: docs/CLAUDE_REVIEW_002.md v nové větvi claude-task-002 založené z aktuální claude-task-001. Přečti metodiku i testy. Zkontroluj druhovou/formovou shodu důkazů, nezávislost zdrojů, poslední rozhodnutí veterináře, platnost revizí, nejednoznačné a neznámé položky. Uveď pouze konkrétní nedostatky a návrhy testů nebo oprav; rozliš skutečně provedené testy od návrhů. Neměň původní metodiku ani testy v tomto úkolu. Pokud cílová větev již existuje, ověř stav a pokračuj bez duplikace.
+READY. Před zahájením zkontroluj, zda koordinátor nezměnil stav nebo zadání. Vstup: `claude-task-001` na revizi `0a9415d562b820025a77215016208abcfae73f4b`. Zkontroluj, zda se výchozí větev nezměnila; pokud ano, nevytvářej druhou revizi bez koordinátora. Výstup: docs/CLAUDE_REVIEW_002.md v nové větvi claude-task-002 založené z aktuální claude-task-001. Přečti metodiku i testy. Zkontroluj druhovou/formovou shodu důkazů, nezávislost zdrojů, poslední rozhodnutí veterináře, platnost revizí, nejednoznačné a neznámé položky. Uveď pouze konkrétní nedostatky a návrhy testů nebo oprav; rozliš skutečně provedené testy od návrhů. Neměň původní metodiku ani testy v tomto úkolu. Pokud cílová větev již existuje, ověř stav a pokračuj bez duplikace.
 
 ## Další etapa
 Po schválení technické revize připravit malý pilot 8–12 forem × 2–3 druhy, dohledat existující kandidátní katalog a veterinární zdroje. Dot upřesní zadání až po kontrole předchozích výsledků. Žádná veterinární klasifikace k publikaci bez odborného schválení.

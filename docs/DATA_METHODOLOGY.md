@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.3, 2026-12-11 |
-| Autor | Claude (návrh, opravy 0.3); Dot (technická revize 0.2, IKu Studio) |
+| Verze | 0.4, 2026-12-11 |
+| Autor | Claude (návrh, opravy 0.3 a 0.4); Dot (technická revize 0.2, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -209,8 +209,8 @@ WHERE ac.relation = 'supports'
   AND c.access_level = 'full_text' AND c.verified_by IS NOT NULL
   AND c.matched_species_id = a.species_id AND c.matched_form_id = a.form_id;
 
--- Technická brána exportu, nikoli náhrada odborného rozhodnutí.
-CREATE VIEW v_publishable AS
+-- 1) Způsobilost JEDNÉ verze. Technická brána, nikoli náhrada odborného rozhodnutí.
+CREATE VIEW v_eligible AS
 SELECT a.* FROM assessment a
 WHERE a.workflow_state = 'vet_approved'
   AND a.review_due >= date('now')  -- UTC, včetně posledního dne platnosti
@@ -241,46 +241,84 @@ WHERE a.workflow_state = 'vet_approved'
                         WHERE c.assessment_id = a.assessment_id AND c.relation = 'contradicts')
         AND NOT EXISTS (SELECT 1 FROM evidence_gap g
                         WHERE g.assessment_id = a.assessment_id AND g.resolved = 0)
-        -- Ověřená závažná újma blokuje i bez připojení k hodnocení.
+        -- Ověřená závažná újma i podmíněné riziko blokují i bez připojení k hodnocení.
         AND NOT EXISTS (SELECT 1 FROM claim h
-                        WHERE h.finding = 'serious_harm' AND h.verified_by IS NOT NULL
+                        WHERE h.finding IN ('serious_harm','conditional_risk') AND h.verified_by IS NOT NULL
                           AND h.matched_species_id = a.species_id AND h.matched_form_id = a.form_id)
       ))
     )
   )
-  -- Novější verze nahrazuje starší. Jediná výjimka: červené varování zůstává,
-  -- dokud žádná novější verze nedostala veterinární schválení.
-  AND NOT EXISTS (
-    SELECT 1 FROM assessment b
-    WHERE b.species_id = a.species_id AND b.form_id = a.form_id AND b.version > a.version
-      AND (a.verdict <> 'unsafe' OR (
-        b.workflow_state IN ('vet_approved','rejected','withdrawn')
-        AND EXISTS (SELECT 1 FROM review r
-                    WHERE r.assessment_id = b.assessment_id AND r.role = 'veterinary'
-                      AND r.decision = 'approve' AND r.review_date <= date('now'))
-      ))
-  );
+  ;
+
+-- Co bylo skutečně vydáno. Jen tím se starší verze nahrazuje trvale.
+CREATE TABLE content_release_item (
+  release_id    TEXT NOT NULL REFERENCES content_release,
+  assessment_id TEXT NOT NULL REFERENCES assessment,
+  PRIMARY KEY (release_id, assessment_id)
+);
+
+-- 2) Kandidáti na zveřejnění: varování (červené, oranžové), nebo nejnovější verze.
+CREATE VIEW v_candidate AS
+SELECT e.* FROM v_eligible e
+WHERE e.verdict IN ('unsafe','caution')
+   OR NOT EXISTS (SELECT 1 FROM assessment b
+                  WHERE b.species_id = e.species_id AND b.form_id = e.form_id
+                    AND b.version > e.version);
+
+-- 3) Výběr: nejvýše jeden záznam pro druh a formu.
+CREATE VIEW v_publishable AS
+SELECT a.* FROM v_candidate a
+WHERE NOT EXISTS (SELECT 1 FROM v_candidate b
+                  WHERE b.species_id = a.species_id AND b.form_id = a.form_id
+                    AND b.version > a.version)
+  AND NOT EXISTS (SELECT 1 FROM content_release_item i
+                  JOIN assessment b ON b.assessment_id = i.assessment_id
+                  WHERE b.species_id = a.species_id AND b.form_id = a.form_id
+                    AND b.version > a.version);
+
+CREATE TRIGGER release_item_only_publishable BEFORE INSERT ON content_release_item
+WHEN NEW.assessment_id NOT IN (SELECT assessment_id FROM v_publishable)
+BEGIN SELECT RAISE(ABORT, 'only publishable assessments can be released'); END;
+CREATE TRIGGER release_item_no_update BEFORE UPDATE ON content_release_item
+BEGIN SELECT RAISE(ABORT, 'release history is immutable'); END;
+CREATE TRIGGER release_item_no_delete BEFORE DELETE ON content_release_item
+BEGIN SELECT RAISE(ABORT, 'release history is immutable'); END;
+
+-- Cílená kontrola: situace, které musí před vydáním projít člověk.
+CREATE VIEW v_needs_attention AS
+SELECT p.species_id, p.form_id, 'warning_kept_over_approved_newer' AS reason
+FROM v_publishable p
+WHERE EXISTS (SELECT 1 FROM assessment b JOIN review r ON r.assessment_id = b.assessment_id
+              WHERE b.species_id = p.species_id AND b.form_id = p.form_id AND b.version > p.version
+                AND r.role = 'veterinary' AND r.decision = 'approve')
+UNION
+SELECT b.species_id, b.form_id, 'released_before_but_nothing_publishable'
+FROM content_release_item i JOIN assessment b ON b.assessment_id = i.assessment_id
+WHERE NOT EXISTS (SELECT 1 FROM v_publishable p
+                  WHERE p.species_id = b.species_id AND p.form_id = b.form_id);
 ```
 
 Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z názvu nebo z příznaku u odkazu. Jiná část, úprava nebo cesta expozice musí být u posuzované formy pouze kontext, ne podpora verdiktu.
 
-**Zjištění (`finding`)** zadává člověk strukturovaně, nikdy se neodhaduje z textu. Ověřené `serious_harm` pro stejný druh a přesnou formu (včetně cesty expozice) zablokuje zelenou, i když tvrzení není k hodnocení připojeno. Platí to i pro zdroj typu `other`, protože jde jen o zablokování. Na jiný druh ani jinou formu se újma tímto pravidlem nepřenáší.
+**Zjištění (`finding`)** zadává člověk strukturovaně, nikdy se neodhaduje z textu. Ověřené `serious_harm` nebo `conditional_risk` pro stejný druh a přesnou formu (včetně cesty expozice) zablokuje zelenou, i když tvrzení není k hodnocení připojeno. Platí to i pro zdroj typu `other`, protože jde jen o zablokování. Na jiný druh ani jinou formu se újma ani riziko tímto pravidlem nepřenáší a samy nevytvářejí oranžový ani červený verdikt.
 
 **Identita zdrojů.** DOI se ukládá v kanonickém tvaru a je jedinečné. URL se pro porovnání zbavuje protokolu, `www.`, velikosti písmen a koncového lomítka. Porovnání je záměrně přísné a může výjimečně odmítnout dvě různé adresy lišící se jen velikostí písmen. `evidence_family` má kód z malých písmen, číslic, `_` a `-` a váže se na jeden primární pramen. Zdroj typu `other` nepodporuje žádný verdikt. Technická deduplikace **nenahrazuje posouzení nezávislosti**: dvě různé adresy téhož díla nebo dva soubory dat o týchž zvířatech musí odhalit kontrolor.
 
 **Rozhodnutí veterináře.** Jakékoli zapsané `reject` nebo `return` s rolí `veterinary` blokuje danou verzi trvale, i když nese dřívější datum než schválení. Nové schválení téže verze nepomůže; je nutná nová verze. Budoucí schválení, chybějící nebo propadlá platnost blokují export. Platnost stanoví recenzent; návrh intervalu je v kap. 5.2.
 
-**Verze.** Exportuje se nejvýše jedna verze pro druh a formu:
+**Verze.** Způsobilost (`v_eligible`) se posuzuje pro každou verzi zvlášť; výběr (`v_publishable`) vrací pro druh a formu nejvýše jeden záznam. Samotný řádek schválení v historii nic nenahrazuje.
 
 | Stav | Export |
 |---|---|
-| platné červené v1 + novější koncept (i zamítnutý nebo stažený bez schválení) | v1 zůstává červená |
-| platné červené v1 + řádně schválená v2 | jen v2 |
-| v2 kdysi veterinářem schválená, potom zamítnutá, stažená nebo propadlá | nic; starší verze se neobnovuje |
-| červené stažené, zamítnuté nebo propadlé, bez náhrady | nic; nikdy zelená |
-| zelená, oranžová nebo šedá v1 + jakákoli novější verze | v1 se neexportuje |
+| způsobilé červené nebo oranžové v1 + v2, která způsobilá není (koncept, chybí překlad nebo opora, `return`, `reject`, neplatná revize) | v1 zůstává |
+| způsobilé varování v1 + způsobilé varování v2 | jen v2 |
+| způsobilé varování v1 + způsobilá zelená nebo šedá v2, která je nejnovější | jen v2 |
+| v2 skutečně vydaná (`content_release_item`), potom zamítnutá, stažená nebo propadlá | nic; v1 se neobnovuje |
+| v2 způsobilá, ale nikdy nevydaná, potom vrácená nebo zamítnutá | v1 zůstává |
+| samo v1 stažené, zamítnuté nebo propadlé, bez způsobilé náhrady | nic; nikdy zelená |
+| zelená nebo šedá v1 + jakákoli novější verze | v1 se neexportuje |
 
-Chybějící záznam aplikace ukazuje šedě. Za „schválenou náhradu“ se považuje verze se stavem `vet_approved`, `rejected` nebo `withdrawn` a s veterinárním `approve` s datem nejpozději dnes. Projde-li takové schválení, ale verze nesplní ostatní podmínky exportu, výsledek je šedá, ne návrat ke starší verzi.
+**Hranice historie.** „Skutečně nahrazené“ lze od konceptu spolehlivě odlišit jen podle záznamu o vydání. Exportér proto musí v téže transakci přečíst `v_publishable` a zapsat každou vydanou verzi do `content_release_item`; zapsat lze jen právě publikovatelnou verzi a záznam nelze měnit ani smazat. **Pokud by verze odešla bez tohoto zápisu, databáze ji od konceptu neodliší a starší varování se může vrátit.** Pohled `v_needs_attention` před vydáním ukáže dvojice, kde varování přetrvává přes novější schválenou verzi, nebo kde se po dřívějším vydání už nic neexportuje. Neprázdný výsledek musí projít člověk.
 
 **Hranice offline platnosti.** Pohled hodnotí stav jen v okamžiku exportu. Zařízení se o stažení nebo zamítnutí dozví až s aktualizací obsahu. Export proto musí nést `review_due`; po tomto datu aplikace nesmí záznam zobrazovat jako platný verdikt a nikdy jako zelenou. Chování se zatím neprogramuje.
 
@@ -301,7 +339,20 @@ Exportér musí výslovně číst jen `v_publishable` v jedné transakci, nikoli
 
 **Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): `python3 tests/test_data_methodology.py` – 36 testů, všechny prošly. Tytéž scénáře upravené jen o chybějící sloupec a tabulku proti schématu z `7f921fa` selhaly pro E3, I1 (kód rodiny), I2, I3, V1–V2 a R1. Android ani starší verze SQLite ověřeny nebyly.
 
-Záměrně neřešeno a stále otevřené: ostatní nálezy E1, E2, E4–E7 (druhová shoda textu, soulad `finding` s verdiktem, újma u jiného druhu, překryv forem, rizika u zelené a oranžové), `conditional_risk` bez připojení zelenou neblokuje, V3–V8 (ochrana databáze, `source_check`, identita schvalovatelů), R2–R4, U1–U4, A1–A4. Stejně jako dřív koncept skryje **oranžové** varování; rozšíření výjimky z červené vyžaduje rozhodnutí koordinátora.
+Záměrně neřešeno v 0.3 (stav po 0.4 viz 2.2.2): ostatní nálezy E1, E2, E4–E7 (druhová shoda textu, soulad `finding` s verdiktem, újma u jiného druhu, překryv forem, rizika u zelené a oranžové), `conditional_risk` bez připojení zelenou neblokuje, V3–V8 (ochrana databáze, `source_check`, identita schvalovatelů), R2–R4, U1–U4, A1–A4. Stejně jako dřív koncept skryje **oranžové** varování; rozšíření výjimky z červené vyžaduje rozhodnutí koordinátora.
+
+### 2.2.2 Změny 0.4
+
+| Případ | 0.3 | 0.4 |
+|---|---|---|
+| červené v1 + „schválená“ v2 bez anglického textu | nic se neexportovalo | v1 zůstává |
+| červené v1 + v2 schválená a potom `return` / `reject` (nevydaná) | nic | v1 zůstává |
+| oranžové v1 + koncept | nic | v1 zůstává |
+| nepřipojené ověřené `conditional_risk`, zelená | exportovala se | blokována |
+
+**Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 45 testů prošlo, včetně průchodu všech kombinací verdiktů a stavů tří verzí (nejvýše jeden záznam, zelená jen z nejnovější verze). Android ani starší verze SQLite ověřeny nebyly. Stejné testy spuštěné proti schématu 0.3 (b00a13b) skončily 15 selháními a 7 chybami, včetně obou případů z T004 (novější verze bez anglického textu a novější verze s `return`, u červené i oranžové), oranžové + koncept a nepřipojeného podmíněného rizika; chyby jsou testy nové tabulky `content_release_item`.
+
+Stále otevřené: způsobilá `unknown` verze (i `not_researched` nebo bez důkazů, nálezy U1 a U2) může nahradit červené nebo oranžové varování; výjimka se netýká šedé s upozorněním na jiný druh; databázi lze přímo upravit (včetně `INSERT OR REPLACE` a odstranění triggerů); ostatní nálezy T003 trvají.
 
 ### 2.3 Chování aplikace
 

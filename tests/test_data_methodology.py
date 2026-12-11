@@ -1,4 +1,5 @@
 """Run with python3 tests/test_data_methodology.py; synthetic data only."""
+import itertools
 import re
 import sqlite3
 import unittest
@@ -57,7 +58,7 @@ class ExportGate(unittest.TestCase):
         if finding is None:
             verdict = self.db.execute(
                 "SELECT verdict FROM assessment WHERE assessment_id='a'").fetchone()[0]
-            finding = "serious_harm" if verdict == "unsafe" else "suitable"
+            finding = {"unsafe": "serious_harm", "caution": "conditional_risk"}.get(verdict, "suitable")
         if not self.db.execute("SELECT 1 FROM source WHERE source_id=?", (source,)).fetchone():
             self.source(source, source_type=source_type)
         if group is not None:
@@ -256,6 +257,8 @@ class ExportGate(unittest.TestCase):
         for idx, kwargs in enumerate((
             {"species": "s2"}, {"form": "f2"}, {"form": "f3"}, {"form": "other-item-form"},
             {"verified": None}, {"finding": "inconclusive"},
+            {"finding": "conditional_risk", "species": "s2"}, {"finding": "conditional_risk", "form": "f2"},
+            {"finding": "conditional_risk", "form": "f3"}, {"finding": "conditional_risk", "verified": None},
         )):
             with self.subTest(kwargs=kwargs):
                 args = {"finding": "serious_harm", **kwargs}
@@ -361,7 +364,7 @@ class ExportGate(unittest.TestCase):
              state, self.tomorrow))
         for lang in ("cs", "en"):
             self.db.execute("INSERT INTO assessment_text VALUES (?,?,'Test','Podmínka')", (aid, lang))
-        if verdict == "unsafe":
+        if verdict in ("unsafe", "caution"):
             self.db.execute("INSERT INTO assessment_claim VALUES (?,'c1','supports')", (aid,))
         if approve:
             self.db.execute(
@@ -392,8 +395,6 @@ class ExportGate(unittest.TestCase):
         self.red()
         self.version("b", 2, state="vet_approved", approve=True)
         self.assertEqual(self.publishable(), ["b"])
-        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='b'")
-        self.assertEqual(self.publishable(), [])  # starší verze se neobnovuje
 
     def test_withdrawn_rejected_or_expired_red_is_not_a_verdict(self):
         for sql in ("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='a'",
@@ -416,14 +417,169 @@ class ExportGate(unittest.TestCase):
         self.db.execute("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='b'")
         self.assertNotIn("a", self.publishable())
 
-    def test_amber_still_hidden_by_draft(self):
-        """Dokumentuje současnou hranici: výjimka platí jen pro červenou."""
-        self.assessment(verdict="caution")
+    # ---- 0.4: zachování varování
+    def warning(self, verdict="unsafe"):
+        self.assessment(verdict=verdict)
         self.support()
         self.assertEqual(self.publishable(), ["a"])
-        self.db.execute("""INSERT INTO assessment
-            (assessment_id,species_id,form_id,version) VALUES ('b','s1','f1',2)""")
+
+    def scenario(self):
+        """Vrátí databázi do čistého stavu i po selhání dílčího testu."""
+        class Scenario:
+            def __enter__(_):
+                self.db.execute("SAVEPOINT scenario")
+            def __exit__(_, *exc):
+                self.db.execute("ROLLBACK TO scenario")
+                self.db.execute("RELEASE scenario")
+        return Scenario()
+
+    def release(self, assessment_id, release_id="rel1"):
+        self.db.execute("INSERT OR IGNORE INTO content_release VALUES (?,?,'Synthetic owner')",
+                        (release_id, self.today))
+        self.db.execute("INSERT INTO content_release_item VALUES (?,?)", (release_id, assessment_id))
+
+    def attention(self):
+        return [r[0] for r in self.db.execute("SELECT reason FROM v_needs_attention")]
+
+    def decide(self, aid, decision):
+        self.db.execute("INSERT INTO review VALUES (?,?,'veterinary','Synthetic reviewer',"
+                        "'Test only',?,?,NULL)", (f"{decision}-{aid}", aid, decision, self.today))
+
+    def test_newer_draft_keeps_red_and_amber(self):
+        for verdict in ("unsafe", "caution"):
+            with self.subTest(verdict=verdict), self.scenario():
+                self.warning(verdict)
+                self.version("b", 2, verdict="unknown")
+                self.assertEqual(self.publishable(), ["a"])
+
+    def test_apparently_approved_but_incomplete_version_keeps_warning(self):
+        for verdict in ("unsafe", "caution"):
+            for breakage in (
+                "DELETE FROM assessment_text WHERE assessment_id='b' AND lang='en'",
+                "DELETE FROM assessment_claim WHERE assessment_id='b'",
+                "UPDATE assessment SET review_due=NULL WHERE assessment_id='b'",
+                "UPDATE assessment SET review_due=date('now','-1 day') WHERE assessment_id='b'",
+            ):
+                with self.subTest(verdict=verdict, breakage=breakage), self.scenario():
+                    self.warning(verdict)
+                    self.version("b", 2, verdict=verdict, state="vet_approved", approve=True)
+                    self.assertEqual(self.publishable(), ["b"])
+                    self.db.execute(breakage)
+                    self.assertEqual(self.publishable(), ["a"])
+                    self.assertEqual(self.attention(), ["warning_kept_over_approved_newer"])
+
+    def test_later_return_or_reject_of_unreleased_version_keeps_warning(self):
+        for verdict in ("unsafe", "caution"):
+            for decision in ("return", "reject"):
+                with self.subTest(verdict=verdict, decision=decision), self.scenario():
+                    self.warning(verdict)
+                    self.version("b", 2, verdict=verdict, state="vet_approved", approve=True)
+                    self.decide("b", decision)
+                    self.assertEqual(self.publishable(), ["a"])
+
+    def test_publishable_replacement_gives_exactly_one_record(self):
+        for old, new in (("unsafe", "unsafe"), ("unsafe", "caution"), ("caution", "unsafe"),
+                         ("unsafe", "unknown")):
+            with self.subTest(old=old, new=new), self.scenario():
+                self.warning(old)
+                self.version("b", 2, verdict=new, state="vet_approved", approve=True)
+                self.assertEqual(self.publishable(), ["b"])
+
+    def test_released_replacement_never_revives_older_warning(self):
+        for verdict in ("unsafe", "caution"):
+            for invalidate in (
+                "UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='b'",
+                "UPDATE assessment SET review_due=date('now','-1 day') WHERE assessment_id='b'",
+                None,  # pozdější reject
+            ):
+                with self.subTest(verdict=verdict, invalidate=invalidate), self.scenario():
+                    self.warning(verdict)
+                    self.release("a")
+                    self.version("b", 2, verdict=verdict, state="vet_approved", approve=True)
+                    self.release("b", "rel2")
+                    if invalidate:
+                        self.db.execute(invalidate)
+                    else:
+                        self.decide("b", "reject")
+                    self.assertEqual(self.publishable(), [])
+                    self.assertEqual(self.attention(), ["released_before_but_nothing_publishable"])
+
+    def test_release_history_accepts_only_publishable_and_is_immutable(self):
+        self.warning()
+        self.version("b", 2)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.release("b")
+        self.release("a")
+        for sql in ("DELETE FROM content_release_item",
+                    "UPDATE content_release_item SET assessment_id='b'"):
+            with self.subTest(sql=sql), self.assertRaises(sqlite3.IntegrityError):
+                self.db.execute(sql)
+
+    def test_invalidated_original_warning_is_not_returned(self):
+        for verdict in ("unsafe", "caution"):
+            for action in ("return", "reject", "withdrawn", "expired"):
+                with self.subTest(verdict=verdict, action=action), self.scenario():
+                    self.warning(verdict)
+                    self.version("b", 2, verdict="unknown")
+                    if action == "withdrawn":
+                        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' "
+                                        "WHERE assessment_id='a'")
+                    elif action == "expired":
+                        self.db.execute("UPDATE assessment SET review_due=date('now','-1 day') "
+                                        "WHERE assessment_id='a'")
+                    else:
+                        self.decide("a", action)
+                    self.assertEqual(self.publishable(), [])
+
+    def test_old_green_stays_hidden_behind_newer_warning(self):
+        self.setup_green()
+        self.version("b", 2, state="vet_approved", approve=True)
+        self.decide("b", "reject")
         self.assertEqual(self.publishable(), [])
+
+    def test_unlinked_conditional_risk_blocks_green_only(self):
+        self.setup_green()
+        self.support(cid="h", source="risk", group=None, relation=None, finding="conditional_risk")
+        self.assertEqual(self.publishable(), [])  # žádný automatický oranžový záznam
+
+    def test_all_combinations_of_three_versions(self):
+        """Nejvýše jeden záznam; zelená jen z nejnovější verze; varování nezmizí kvůli konceptu."""
+        self.setup_green()
+        self.support(cid="red", source="harm-src", group=None, relation=None,
+                     finding="serious_harm", verified=None)
+        verdicts = ("safe_conditional", "unsafe", "caution", "unknown")
+        states = ("draft", "approved", "returned", "withdrawn")
+        choices = [(v, s) for v in verdicts for s in states]
+        self.db.execute("DELETE FROM review")
+        self.db.execute("DELETE FROM assessment_claim")
+        self.db.execute("DELETE FROM assessment_text")
+        self.db.execute("DELETE FROM assessment")
+        self.db.execute("UPDATE claim SET verified_by=NULL WHERE claim_id='red'")
+        for combo in itertools.product(choices, repeat=3):
+            with self.scenario():
+                for number, (verdict, state) in enumerate(combo, 1):
+                    aid = f"v{number}"
+                    self.version(aid, number, verdict=verdict,
+                                 state="draft" if state == "draft" else
+                                       "withdrawn" if state == "withdrawn" else "vet_approved",
+                                 approve=state != "draft")
+                    if verdict == "safe_conditional":
+                        for cid in ("c1", "c2"):
+                            self.db.execute("INSERT INTO assessment_claim VALUES (?,?,'supports')",
+                                            (aid, cid))
+                    if state == "returned":
+                        self.decide(aid, "return")
+                got = self.publishable()
+                self.assertLessEqual(len(got), 1, combo)
+                eligible_warnings = [f"v{n}" for n, (v, s) in enumerate(combo, 1)
+                                     if s == "approved" and v in ("unsafe", "caution")]
+                if got and combo[int(got[0][1]) - 1][0] == "safe_conditional":
+                    self.assertEqual(got, ["v3"], combo)
+                if eligible_warnings:
+                    self.assertTrue(got, combo)
+                    self.assertGreaterEqual(got[0], eligible_warnings[-1], combo)
+                for aid in got:
+                    self.assertEqual(combo[int(aid[1]) - 1][1], "approved", combo)
 
 
 if __name__ == "__main__":

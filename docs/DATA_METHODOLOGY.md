@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.5, 2026-12-11 |
-| Autor | Claude (návrh, opravy 0.3, 0.4 a 0.5); Dot (technická revize 0.2, IKu Studio) |
+| Verze | 0.6, 2026-12-11 |
+| Autor | Claude (návrh, opravy 0.3 až 0.6); Dot (technická revize 0.2, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -270,6 +270,37 @@ WHERE e.verdict IN ('unsafe','caution')
                   WHERE b.species_id = e.species_id AND b.form_id = e.form_id
                     AND b.version > e.version);
 
+-- Výslovné přehodnocení varování novou zelenou revizí. Nic neschvaluje ani nevytváří verdikt:
+-- jen dohledatelně váže platné varování, konkrétní zelenou verzi, její veterinární
+-- schválení a ověřený podklad. Platnost se posuzuje v pohledu v_valid_reassessment.
+CREATE TABLE warning_reassessment (
+  reassessment_id       TEXT NOT NULL PRIMARY KEY,
+  warning_assessment_id TEXT NOT NULL REFERENCES assessment,
+  green_assessment_id   TEXT NOT NULL REFERENCES assessment,
+  review_id             TEXT NOT NULL REFERENCES review,  -- veterinární schválení TÉTO zelené revize
+  basis_claim_id        TEXT NOT NULL REFERENCES claim,   -- konkrétní podklad (zdroj, lokátor v claim)
+  rationale             TEXT NOT NULL CHECK (length(trim(rationale)) > 0),  -- stručné zdůvodnění
+  UNIQUE (warning_assessment_id, green_assessment_id)
+);
+
+CREATE TRIGGER reassessment_structure BEFORE INSERT ON warning_reassessment
+WHEN NOT EXISTS (
+  SELECT 1 FROM assessment w, assessment g, review r, assessment_claim ac, claim c
+  WHERE w.assessment_id = NEW.warning_assessment_id AND w.verdict IN ('unsafe','caution')
+    AND g.assessment_id = NEW.green_assessment_id AND g.verdict = 'safe_conditional'
+    AND g.species_id = w.species_id AND g.form_id = w.form_id AND g.version > w.version
+    AND r.review_id = NEW.review_id AND r.assessment_id = g.assessment_id
+    AND r.role = 'veterinary' AND r.decision = 'approve'
+    AND ac.assessment_id = g.assessment_id AND ac.claim_id = NEW.basis_claim_id
+    AND ac.relation = 'supports'
+    AND c.claim_id = ac.claim_id AND c.verified_by IS NOT NULL
+    AND c.matched_species_id = g.species_id AND c.matched_form_id = g.form_id)
+BEGIN SELECT RAISE(ABORT, 'reassessment must reference the exact warning, the green revision, its veterinary approval and a verified supporting claim'); END;
+CREATE TRIGGER reassessment_no_update BEFORE UPDATE ON warning_reassessment
+BEGIN SELECT RAISE(ABORT, 'reassessment is immutable'); END;
+CREATE TRIGGER reassessment_no_delete BEFORE DELETE ON warning_reassessment
+BEGIN SELECT RAISE(ABORT, 'reassessment is immutable'); END;
+
 -- Dosud platné varování: kandidát, který nebyl vydáním nahrazen novější verzí.
 CREATE VIEW v_live_warning AS
 SELECT w.* FROM v_candidate w
@@ -279,6 +310,33 @@ WHERE w.verdict IN ('unsafe','caution')
                   WHERE b.species_id = w.species_id AND b.form_id = w.form_id
                     AND b.version > w.version);
 
+-- Platné přehodnocení: varování je stále platné, zelená je způsobilá (tedy bez blokace újmou,
+-- rizikem, zdroji, vrácením či zamítnutím) a její veterinární schválení platí.
+CREATE VIEW v_valid_reassessment AS
+SELECT x.* FROM warning_reassessment x
+JOIN v_live_warning w ON w.assessment_id = x.warning_assessment_id
+JOIN v_eligible g ON g.assessment_id = x.green_assessment_id AND g.verdict = 'safe_conditional'
+WHERE g.species_id = w.species_id AND g.form_id = w.form_id AND g.version > w.version
+  AND EXISTS (SELECT 1 FROM review r
+              WHERE r.review_id = x.review_id AND r.assessment_id = g.assessment_id
+                AND r.role = 'veterinary' AND r.decision = 'approve'
+                AND r.review_date <= date('now') AND g.review_due >= r.review_date)
+  AND EXISTS (SELECT 1 FROM assessment_claim ac JOIN claim c ON c.claim_id = ac.claim_id
+              WHERE ac.assessment_id = g.assessment_id AND ac.claim_id = x.basis_claim_id
+                AND ac.relation = 'supports' AND c.verified_by IS NOT NULL
+                AND c.matched_species_id = g.species_id AND c.matched_form_id = g.form_id);
+
+-- Zelená, která smí nahradit varování: každé starší platné varování má platné přehodnocení.
+CREATE VIEW v_cleared_green AS
+SELECT g.* FROM v_candidate g
+WHERE g.verdict = 'safe_conditional'
+  AND NOT EXISTS (SELECT 1 FROM v_live_warning w
+                  WHERE w.species_id = g.species_id AND w.form_id = g.form_id
+                    AND w.version < g.version
+                    AND NOT EXISTS (SELECT 1 FROM v_valid_reassessment r
+                                    WHERE r.warning_assessment_id = w.assessment_id
+                                      AND r.green_assessment_id = g.assessment_id));
+
 -- 3) Výběr: nejvýše jeden záznam pro druh a formu.
 --    Novější šedá (`unknown`) nenahradí starší platné varování.
 CREATE VIEW v_publishable AS
@@ -286,7 +344,10 @@ SELECT a.* FROM v_candidate a
 WHERE NOT EXISTS (SELECT 1 FROM v_candidate b
                   WHERE b.species_id = a.species_id AND b.form_id = a.form_id
                     AND b.version > a.version
-                    AND NOT (b.verdict = 'unknown' AND a.verdict IN ('unsafe','caution')))
+                    AND (b.verdict IN ('unsafe','caution')            -- novější varování
+                         OR (a.verdict IN ('unsafe','caution')        -- jen doložená zelená
+                             AND b.assessment_id IN (SELECT assessment_id FROM v_cleared_green))))
+  AND (a.verdict <> 'safe_conditional' OR a.assessment_id IN (SELECT assessment_id FROM v_cleared_green))
   AND NOT (a.verdict = 'unknown'
            AND EXISTS (SELECT 1 FROM v_live_warning w
                        WHERE w.species_id = a.species_id AND w.form_id = a.form_id
@@ -318,6 +379,15 @@ WHERE g.verdict = 'unknown'
   AND EXISTS (SELECT 1 FROM v_live_warning w
               WHERE w.species_id = g.species_id AND w.form_id = g.form_id AND w.version < g.version)
 UNION
+SELECT g.species_id, g.form_id, 'green_without_valid_reassessment_keeps_warning'
+FROM v_eligible g
+WHERE g.verdict = 'safe_conditional'
+  AND EXISTS (SELECT 1 FROM v_live_warning w
+              WHERE w.species_id = g.species_id AND w.form_id = g.form_id AND w.version < g.version
+                AND NOT EXISTS (SELECT 1 FROM v_valid_reassessment r
+                                WHERE r.warning_assessment_id = w.assessment_id
+                                  AND r.green_assessment_id = g.assessment_id))
+UNION
 SELECT g.species_id, g.form_id, 'grey_conflicts_with_verified_serious_harm'
 FROM assessment g
 WHERE g.verdict = 'unknown' AND g.workflow_state = 'vet_approved'
@@ -345,7 +415,8 @@ Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z n
 |---|---|
 | způsobilé červené nebo oranžové v1 + v2, která způsobilá není (koncept, chybí překlad nebo opora, `return`, `reject`, neplatná revize) | v1 zůstává |
 | způsobilé varování v1 + způsobilé varování v2 | jen v2 |
-| způsobilé varování v1 + způsobilá zelená v2, která je nejnovější | jen v2 |
+| způsobilé červené nebo oranžové v1 + způsobilá zelená v2 **bez** platného přehodnocení | v1 zůstává; případ je ve `v_needs_attention` |
+| totéž s platným přehodnocením každého platného varování | jen zelená v2 |
 | způsobilé červené nebo oranžové v1 + způsobilá šedá (`unknown`) v2 | v1 zůstává; případ je ve `v_needs_attention`; šedá nastoupí až po zaznamenaném stažení, zamítnutí či vypršení v1 |
 | šedá se zapsanou ověřenou závažnou újmou téhož druhu a přesné formy | nic; k lidské kontrole, verdikt se automaticky nevytváří |
 | v2 skutečně vydaná (`content_release_item`), potom zamítnutá, stažená nebo propadlá | nic; v1 se neobnovuje |
@@ -408,7 +479,31 @@ Stav po 0.5 viz 2.2.3. Z 0.4 zbývá: výjimka se netýká šedé s upozornění
 
 **Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 55 testů prošlo. Proti schématu 0.4 (5ef8689) skončila stejná sada 11 selháními, všechna v nových scénářích T006; ochrany 0.4 zůstaly beze změny. Android ani starší verze SQLite ověřeny nebyly.
 
-**Neuzavřeno:** atomický zápis vydání do `content_release_item` není implementován (požadavek trvá; bez něj se nahrazené varování může vrátit); zelená v2 může stále nahradit vydané či nevydané varování, jakmile splní podmínky způsobilosti; šedá s ověřeným `conditional_risk` se neblokuje (zadání se týká jen závažné újmy); šedé s upozorněním na jiný druh se nové pravidlo netýká; přímý zápis do databáze (včetně `INSERT OR REPLACE` a odstranění triggerů) nic nechrání; ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
+**Neuzavřeno:** atomický zápis vydání do `content_release_item` není implementován (požadavek trvá; bez něj se nahrazené varování může vrátit); zelená v2 může v 0.5 stále nahradit varování (řeší 2.2.4); šedá s ověřeným `conditional_risk` se neblokuje (zadání se týká jen závažné újmy); šedé s upozorněním na jiný druh se nové pravidlo netýká; přímý zápis do databáze (včetně `INSERT OR REPLACE` a odstranění triggerů) nic nechrání; ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
+
+
+### 2.2.4 Změny 0.6 (T007): zelená nahradí platné varování jen s doloženým přehodnocením
+
+| Případ (syntetický) | 0.5 | 0.6 |
+|---|---|---|
+| červené nebo oranžové v1 + technicky schválená zelená v2 bez vazby | zelená nahradila varování, bez upozornění | v1 zůstává; `green_without_valid_reassessment_keeps_warning` |
+| vazba s chybným schválením, nepřipojeným nebo cizím podkladem, prázdným zdůvodněním, jiným druhem či opačným pořadím verzí | – | `INSERT` selže (trigger) |
+| vazba a později nová zelená revize v3 | – | v3 bez vlastní vazby varování nenahradí |
+| vazba a později `return`, `reject`, vypršení, stažení zelené, ztráta ověření podkladu, budoucí datum odkazovaného schválení | – | v1 zůstává, nikdy zelená |
+| platná vazba | – | právě jeden záznam: zelená v2 |
+| více platných varování, vazba jen na část | – | zelená neprojde; platí nejnovější varování |
+| platná vazba + ověřená `serious_harm` nebo `conditional_risk` stejné dvojice, jediný zdroj, otevřená mezera, rozpor, chybějící anglický text | zelená neprošla (blokace způsobilosti) | zelená dál neprojde, vazba blokaci nepřebije |
+| zelená, která neprošla výběrem | nešla zapsat do `content_release_item` | totéž |
+
+**Struktura `warning_reassessment`.** Jedna vazba odkazuje na přesnou verzi varování, přesnou zelenou revizi, konkrétní veterinární schválení této revize (`review_id`), konkrétní ověřený podklad připojený k zelené jako `supports` pro stejný druh a přesnou formu (`basis_claim_id`) a stručné zdůvodnění. Vazba je neměnná. Při vložení kontroluje strukturu trigger; **platnost** se posuzuje při každém výběru v `v_valid_reassessment` (varování stále platné, zelená způsobilá, odkazované schválení platné, podklad dosud ověřený). Zelená nahradí varování jen tehdy, když **každé** starší platné varování téže dvojice má platnou vazbu na tuto konkrétní zelenou revizi (`v_cleared_green`). Varování nahrazené skutečným vydáním, stažené, zamítnuté či propadlé vazbu nepotřebuje, ale nikdy se neobnovuje. Šedá varování dál nenahradí (2.2.3).
+
+**Co vazba není.** Není to nové oprávnění ani verdikt a nenahrazuje odborné schválení: veterinární schválení musí existovat a platit samostatně. Počítač **nedokáže ověřit**, že podklad a zdůvodnění skutečně řeší původní důvod varování; to musí posoudit veterinární recenzent a kontrolor. Vazba proto jen zabrání tichému přepisu a vytvoří dohledatelný záznam. Všechny blokace (újma, riziko, zdroje, vrácení, zamítnutí, překlad, mezery, rozpory) zůstávají silnější než vazba.
+
+**Transakční požadavek (otevřená podmínka, neimplementováno).** Exportér musí v jedné transakci: přečíst `v_publishable`, vložit `content_release` a všechny `content_release_item` a transakci potvrdit; při jakékoli chybě se vrací vše. Syntetická zkouška ověřila pouze to, že SQLite při `ROLLBACK` nenechá ani hlavičku vydání, ani položky. Neprokazuje to správnost exportéru, kterého zatím není.
+
+**Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 66 testů prošlo. Tatáž sada proti schématu 0.5 (7f9d34b) skončila 4 selháními v chování (zelená bez vazby nahradí varování; zelená bez vazby jde zapsat do historie vydání; průchod kombinací tří verzí) a 36 chybami, které vznikají hlavně chybějící tabulkou `warning_reassessment`. Ochrany 0.5 beze změny. Android ani starší verze SQLite ověřeny nebyly.
+
+**Neuzavřeno:** atomický exportér a transakční zápis; správnost obsahu zdůvodnění a podkladu ověřuje jen člověk; šedá s ověřeným `conditional_risk` se neblokuje; šedé s upozorněním na jiný druh se pravidlo netýká; přímý zápis do databáze (`INSERT OR REPLACE`, odstranění triggerů) nic nechrání; ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
 
 ### 2.3 Chování aplikace
 

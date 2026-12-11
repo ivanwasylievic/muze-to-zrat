@@ -577,6 +577,7 @@ class ExportGate(unittest.TestCase):
                 if eligible_warnings:
                     self.assertTrue(got, combo)
                     self.assertNotEqual(combo[int(got[0][1]) - 1][0], "unknown", combo)
+                    self.assertNotEqual(combo[int(got[0][1]) - 1][0], "safe_conditional", combo)
                     self.assertGreaterEqual(got[0], eligible_warnings[-1], combo)
                 for aid in got:
                     self.assertEqual(combo[int(aid[1]) - 1][1], "approved", combo)
@@ -700,6 +701,206 @@ class ExportGate(unittest.TestCase):
         self.db.execute("INSERT INTO review VALUES ('rx','x','veterinary','Synthetic reviewer',"
                         "'Test only','approve',?,NULL)", (self.today,))
         self.assertEqual(self.publishable(), ["a", "x"])  # jeden záznam na dvojici druh/forma
+
+
+    # ---- T007: zelená nahradí platné varování jen s doloženým přehodnocením ----
+
+    # Varování bez strukturované újmy či rizika (jinak by zelenou blokovalo samo).
+    NEUTRAL = (("unsafe", "inconclusive"), ("caution", "inconclusive"))
+
+    def green(self, aid="b", number=2):
+        """Technicky způsobilá zelená verze (dva různé prameny a rodiny, schválená)."""
+        self.version(aid, number, verdict="safe_conditional", state="vet_approved", approve=True)
+        for cid, src, grp in (("gc1", "gsrc1", "gg1"), ("gc2", "gsrc2", "gg2")):
+            if not self.db.execute("SELECT 1 FROM claim WHERE claim_id=?", (cid,)).fetchone():
+                self.support(cid=cid, source=src, group=grp, relation=None, finding="suitable")
+            self.db.execute("INSERT INTO assessment_claim VALUES (?,?,'supports')", (aid, cid))
+
+    def reassess(self, warning="a", green="b", review=None, basis="gc1",
+                 rationale="Synthetic rationale", rid=None):
+        self.db.execute(
+            "INSERT INTO warning_reassessment VALUES (?,?,?,?,?,?)",
+            (rid or f"x-{warning}-{green}", warning, green, review or f"r-{green}", basis, rationale))
+
+    def eligible(self):
+        return [r[0] for r in self.db.execute("SELECT assessment_id FROM v_eligible ORDER BY 1")]
+
+    def test_green_without_link_does_not_replace_warning(self):
+        for verdict, finding in self.NEUTRAL:
+            with self.subTest(verdict=verdict), self.scenario():
+                self.warning(verdict, finding)
+                self.green()
+                self.assertIn("b", self.eligible())  # technicky způsobilá, a přesto nenahradí
+                self.assertEqual(self.publishable(), ["a"])
+                self.assertIn("green_without_valid_reassessment_keeps_warning", self.attention())
+
+    def test_valid_reassessment_gives_exactly_one_record(self):
+        for verdict, finding in self.NEUTRAL:
+            with self.subTest(verdict=verdict), self.scenario():
+                self.warning(verdict, finding)
+                self.green()
+                self.reassess()
+                self.assertEqual(self.publishable(), ["b"])
+                self.assertNotIn("green_without_valid_reassessment_keeps_warning", self.attention())
+
+    def test_malformed_link_is_rejected_on_insert(self):
+        bad = {
+            "review of another assessment": {"review": "r"},
+            "claim not attached to green": {"basis": "c1"},
+            "empty rationale": {"rationale": "  "},
+            "green used as warning": {"warning": "b", "green": "b"},
+            "unknown review": {"review": "missing"},
+        }
+        for name, kwargs in bad.items():
+            with self.subTest(name), self.scenario():
+                self.warning("caution", "inconclusive")
+                self.green()
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.reassess(**kwargs)
+        with self.subTest("unverified or foreign basis claim"), self.scenario():
+            self.warning("caution", "inconclusive")
+            self.green()
+            self.support(cid="unv", source="usrc", group=None, relation=None,
+                         finding="suitable", verified=None)
+            self.support(cid="oth", source="osrc", group=None, relation=None,
+                         finding="suitable", species="s2")
+            for cid in ("unv", "oth"):
+                self.db.execute("INSERT INTO assessment_claim VALUES ('b',?,'supports')", (cid,))
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.reassess(basis=cid)
+        with self.subTest("different species or reversed versions"), self.scenario():
+            self.warning("caution", "inconclusive")
+            self.green()
+            self.db.execute("UPDATE assessment SET species_id='s2' WHERE assessment_id='b'")
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.reassess()
+        with self.subTest("immutable"), self.scenario():
+            self.warning("caution", "inconclusive")
+            self.green()
+            self.reassess()
+            for sql in ("DELETE FROM warning_reassessment",
+                        "UPDATE warning_reassessment SET rationale='x'"):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.db.execute(sql)
+
+    def test_stale_or_invalidated_link_keeps_warning(self):
+        for verdict, finding in self.NEUTRAL:
+            with self.subTest(verdict=verdict, case="newer green revision"), self.scenario():
+                self.warning(verdict, finding)
+                self.green()
+                self.reassess()
+                self.green("c", 3)  # nová revize bez vlastní vazby
+                self.assertEqual(self.publishable(), ["a"])
+                self.assertIn("green_without_valid_reassessment_keeps_warning", self.attention())
+            for how in ("return", "reject", "expired", "withdrawn"):
+                with self.subTest(verdict=verdict, case=how), self.scenario():
+                    self.warning(verdict, finding)
+                    self.green()
+                    self.reassess()
+                    if how in ("return", "reject"):
+                        self.decide("b", how)
+                    elif how == "expired":
+                        self.db.execute("UPDATE assessment SET review_due=date('now','-1 day') "
+                                        "WHERE assessment_id='b'")
+                    else:
+                        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' "
+                                        "WHERE assessment_id='b'")
+                    self.assertEqual(self.publishable(), ["a"])  # nikdy zelená, varování zůstává
+
+    def test_link_to_withdrawn_warning_is_not_needed_and_old_green_not_revived(self):
+        self.warning("caution", "inconclusive")
+        self.green()
+        self.reassess()
+        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='a'")
+        self.assertEqual(self.publishable(), ["b"])  # varování stažené, zelená je řádně způsobilá
+
+    def test_reassessment_never_overrides_blocking_evidence(self):
+        def add_harm(): self.harm()
+        def add_risk(): self.harm(cid="risk", source="risk-src", finding="conditional_risk")
+        def one_source(): self.db.execute(
+            "DELETE FROM assessment_claim WHERE assessment_id='b' AND claim_id='gc2'")
+        def gap(): self.db.execute("INSERT INTO evidence_gap VALUES ('g','b','Synthetic gap',0)")
+        def contradiction(): self.db.execute(
+            "INSERT INTO assessment_claim VALUES ('b','c1','contradicts')")
+        def no_en(): self.db.execute("DELETE FROM assessment_text WHERE assessment_id='b' AND lang='en'")
+        for verdict, finding in self.NEUTRAL:
+            for name, block in (("serious_harm", add_harm), ("conditional_risk", add_risk),
+                                ("one_source", one_source), ("evidence_gap", gap),
+                                ("contradiction", contradiction), ("missing_en", no_en)):
+                with self.subTest(verdict=verdict, block=name), self.scenario():
+                    self.warning(verdict, finding)
+                    self.green()
+                    self.reassess()
+                    self.assertEqual(self.publishable(), ["b"])
+                    block()
+                    self.assertEqual(self.publishable(), ["a"])
+
+    def test_link_must_cite_currently_valid_approval_of_that_green(self):
+        self.warning("caution", "inconclusive")
+        self.green()
+        # Druhé schválení téže verze s budoucím datem: platná je jen první, odkaz na budoucí ne.
+        self.db.execute("INSERT INTO review VALUES ('rf','b','veterinary','Synthetic reviewer',"
+                        "'Test only','approve',?,NULL)", (self.tomorrow,))
+        self.reassess(review="rf")
+        self.assertEqual(self.publishable(), ["a"])
+        self.db.execute("DROP TRIGGER reassessment_no_delete")  # jen pro tuto zkoušku
+        self.db.execute("DELETE FROM warning_reassessment")
+        self.reassess(review="r-b")
+        self.assertEqual(self.publishable(), ["b"])
+
+    def test_link_loses_effect_when_basis_claim_is_no_longer_verified(self):
+        self.warning("caution", "inconclusive")
+        self.green()
+        self.support(cid="gc3", source="gsrc3", group=None, relation=None, finding="suitable")
+        self.db.execute("INSERT INTO assessment_claim VALUES ('b','gc3','supports')")
+        self.reassess(basis="gc3")
+        self.assertEqual(self.publishable(), ["b"])
+        self.db.execute("UPDATE claim SET verified_by=NULL WHERE claim_id='gc3'")
+        self.assertIn("b", self.eligible())  # zelená je dál technicky způsobilá
+        self.assertEqual(self.publishable(), ["a"])  # ale odkaz na podklad už neplatí
+
+    def test_multiple_warnings_are_not_bypassed(self):
+        with self.scenario():
+            self.warning("caution", "inconclusive")
+            self.version("b", 2, verdict="unsafe", state="vet_approved", approve=True)
+            self.db.execute("UPDATE claim SET finding='inconclusive'")
+            self.green("c", 3)
+            for covered, expected in ((("a",), ["b"]), (("b",), ["b"]), ((), ["b"])):
+                with self.scenario():
+                    for w in covered:
+                        self.reassess(warning=w, green="c")
+                    self.assertEqual(self.publishable(), expected, covered)
+            self.reassess(warning="a", green="c")
+            self.reassess(warning="b", green="c")
+            self.assertEqual(self.publishable(), ["c"])
+
+    def test_green_that_lost_selection_cannot_be_recorded_as_release(self):
+        self.warning("caution", "inconclusive")
+        self.green()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.release("b")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM content_release_item").fetchone()[0], 0)
+        self.reassess()
+        self.release("b")
+        self.assertEqual(self.publishable(), ["b"])
+
+    def test_release_and_items_roll_back_together(self):
+        self.warning("caution", "inconclusive")
+        self.db.commit()
+        counts = lambda: self.db.execute(
+            "SELECT (SELECT COUNT(*) FROM content_release), "
+            "(SELECT COUNT(*) FROM content_release_item)").fetchone()
+        self.db.execute("BEGIN")
+        self.release("a")
+        self.assertEqual(counts(), (1, 1))
+        self.db.execute("ROLLBACK")
+        self.assertEqual(counts(), (0, 0))
+        self.db.execute("BEGIN")  # selhání položky uprostřed: nezůstane ani hlavička
+        self.db.execute("INSERT INTO content_release VALUES ('rel9',?,'Synthetic owner')", (self.today,))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("INSERT INTO content_release_item VALUES ('rel9','missing')")
+        self.db.execute("ROLLBACK")
+        self.assertEqual(counts(), (0, 0))
 
 
 if __name__ == "__main__":

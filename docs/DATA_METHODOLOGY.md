@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.6, 2026-12-11 |
-| Autor | Claude (návrh, opravy 0.3 až 0.6); Dot (technická revize 0.2, IKu Studio) |
+| Verze | 0.7, 2026-12-11 |
+| Autor | Claude (návrh, opravy 0.3 až 0.7); Dot (technická revize 0.2, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -199,7 +199,7 @@ CREATE TABLE content_release (
 
 -- Ke shodě nestačí příznak: ověřený druh, forma a cesta expozice musejí souhlasit.
 CREATE VIEW v_direct_support AS
-SELECT a.assessment_id, c.source_id, c.evidence_group
+SELECT a.assessment_id, c.source_id, c.evidence_group, c.claim_id
 FROM assessment a
 JOIN assessment_claim ac USING (assessment_id)
 JOIN claim c USING (claim_id)
@@ -285,16 +285,15 @@ CREATE TABLE warning_reassessment (
 
 CREATE TRIGGER reassessment_structure BEFORE INSERT ON warning_reassessment
 WHEN NOT EXISTS (
-  SELECT 1 FROM assessment w, assessment g, review r, assessment_claim ac, claim c
+  SELECT 1 FROM assessment w, assessment g, review r, v_direct_support d
   WHERE w.assessment_id = NEW.warning_assessment_id AND w.verdict IN ('unsafe','caution')
     AND g.assessment_id = NEW.green_assessment_id AND g.verdict = 'safe_conditional'
     AND g.species_id = w.species_id AND g.form_id = w.form_id AND g.version > w.version
     AND r.review_id = NEW.review_id AND r.assessment_id = g.assessment_id
     AND r.role = 'veterinary' AND r.decision = 'approve'
-    AND ac.assessment_id = g.assessment_id AND ac.claim_id = NEW.basis_claim_id
-    AND ac.relation = 'supports'
-    AND c.claim_id = ac.claim_id AND c.verified_by IS NOT NULL
-    AND c.matched_species_id = g.species_id AND c.matched_form_id = g.form_id)
+    -- Podklad musí splnit tytéž podmínky jako přímá podpora (v_direct_support):
+    -- plný text, ověření, způsobilý typ zdroje, přesná shoda druhu a formy, připojení jako podpora.
+    AND d.assessment_id = g.assessment_id AND d.claim_id = NEW.basis_claim_id)
 BEGIN SELECT RAISE(ABORT, 'reassessment must reference the exact warning, the green revision, its veterinary approval and a verified supporting claim'); END;
 CREATE TRIGGER reassessment_no_update BEFORE UPDATE ON warning_reassessment
 BEGIN SELECT RAISE(ABORT, 'reassessment is immutable'); END;
@@ -321,10 +320,9 @@ WHERE g.species_id = w.species_id AND g.form_id = w.form_id AND g.version > w.ve
               WHERE r.review_id = x.review_id AND r.assessment_id = g.assessment_id
                 AND r.role = 'veterinary' AND r.decision = 'approve'
                 AND r.review_date <= date('now') AND g.review_due >= r.review_date)
-  AND EXISTS (SELECT 1 FROM assessment_claim ac JOIN claim c ON c.claim_id = ac.claim_id
-              WHERE ac.assessment_id = g.assessment_id AND ac.claim_id = x.basis_claim_id
-                AND ac.relation = 'supports' AND c.verified_by IS NOT NULL
-                AND c.matched_species_id = g.species_id AND c.matched_form_id = g.form_id);
+  -- Konkrétní podklad se znovu kontroluje při každém výběru, ne jen při založení vazby.
+  AND EXISTS (SELECT 1 FROM v_direct_support d
+              WHERE d.assessment_id = g.assessment_id AND d.claim_id = x.basis_claim_id);
 
 -- Zelená, která smí nahradit varování: každé starší platné varování má platné přehodnocení.
 CREATE VIEW v_cleared_green AS
@@ -495,7 +493,7 @@ Stav po 0.5 viz 2.2.3. Z 0.4 zbývá: výjimka se netýká šedé s upozornění
 | platná vazba + ověřená `serious_harm` nebo `conditional_risk` stejné dvojice, jediný zdroj, otevřená mezera, rozpor, chybějící anglický text | zelená neprošla (blokace způsobilosti) | zelená dál neprojde, vazba blokaci nepřebije |
 | zelená, která neprošla výběrem | nešla zapsat do `content_release_item` | totéž |
 
-**Struktura `warning_reassessment`.** Jedna vazba odkazuje na přesnou verzi varování, přesnou zelenou revizi, konkrétní veterinární schválení této revize (`review_id`), konkrétní ověřený podklad připojený k zelené jako `supports` pro stejný druh a přesnou formu (`basis_claim_id`) a stručné zdůvodnění. Vazba je neměnná. Při vložení kontroluje strukturu trigger; **platnost** se posuzuje při každém výběru v `v_valid_reassessment` (varování stále platné, zelená způsobilá, odkazované schválení platné, podklad dosud ověřený). Zelená nahradí varování jen tehdy, když **každé** starší platné varování téže dvojice má platnou vazbu na tuto konkrétní zelenou revizi (`v_cleared_green`). Varování nahrazené skutečným vydáním, stažené, zamítnuté či propadlé vazbu nepotřebuje, ale nikdy se neobnovuje. Šedá varování dál nenahradí (2.2.3).
+**Struktura `warning_reassessment`.** Jedna vazba odkazuje na přesnou verzi varování, přesnou zelenou revizi, konkrétní veterinární schválení této revize (`review_id`), konkrétní podklad (`basis_claim_id`; od 0.7 musí splnit podmínky přímé podpory, viz 2.2.5) a stručné zdůvodnění. Vazba je neměnná. Při vložení kontroluje strukturu trigger; **platnost** se posuzuje při každém výběru v `v_valid_reassessment` (varování stále platné, zelená způsobilá, odkazované schválení platné, podklad dosud ověřený). Zelená nahradí varování jen tehdy, když **každé** starší platné varování téže dvojice má platnou vazbu na tuto konkrétní zelenou revizi (`v_cleared_green`). Varování nahrazené skutečným vydáním, stažené, zamítnuté či propadlé vazbu nepotřebuje, ale nikdy se neobnovuje. Šedá varování dál nenahradí (2.2.3).
 
 **Co vazba není.** Není to nové oprávnění ani verdikt a nenahrazuje odborné schválení: veterinární schválení musí existovat a platit samostatně. Počítač **nedokáže ověřit**, že podklad a zdůvodnění skutečně řeší původní důvod varování; to musí posoudit veterinární recenzent a kontrolor. Vazba proto jen zabrání tichému přepisu a vytvoří dohledatelný záznam. Všechny blokace (újma, riziko, zdroje, vrácení, zamítnutí, překlad, mezery, rozpory) zůstávají silnější než vazba.
 
@@ -504,6 +502,27 @@ Stav po 0.5 viz 2.2.3. Z 0.4 zbývá: výjimka se netýká šedé s upozornění
 **Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 66 testů prošlo. Tatáž sada proti schématu 0.5 (7f9d34b) skončila 4 selháními v chování (zelená bez vazby nahradí varování; zelená bez vazby jde zapsat do historie vydání; průchod kombinací tří verzí) a 36 chybami, které vznikají hlavně chybějící tabulkou `warning_reassessment`. Ochrany 0.5 beze změny. Android ani starší verze SQLite ověřeny nebyly.
 
 **Neuzavřeno:** atomický exportér a transakční zápis; správnost obsahu zdůvodnění a podkladu ověřuje jen člověk; šedá s ověřeným `conditional_risk` se neblokuje; šedé s upozorněním na jiný druh se pravidlo netýká; přímý zápis do databáze (`INSERT OR REPLACE`, odstranění triggerů) nic nechrání; ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
+
+
+### 2.2.5 Změny 0.7 (T008): plnohodnotný podklad přehodnocení
+
+V 0.6 stačilo, aby podklad přehodnocení byl ověřený, připojený jako podpora a shodný v druhu a formě. Mohl tak být jen abstrakt, útržek, nedostupný text nebo zdroj typu `other`, zatímco dva jiné dobré zdroje držely zelenou technicky způsobilou (Dotovy doplňkové scénáře u T007).
+
+| Případ (syntetický) | 0.6 | 0.7 |
+|---|---|---|
+| podklad jen abstrakt, útržek nebo nedostupný text; zdroj typu `other` | vazba vložena a zelená nahradila varování | vložení selže; varování zůstává a je ve `v_needs_attention` |
+| totéž vloženo mimo trigger (zkouška s odstraněným triggerem) | zelená nahradila varování | vazba se ignoruje; varování zůstává |
+| podklad byl způsobilý a později se změnil na abstrakt, nedostupný, zdroj `other` | zelená dál nahrazovala | varování se vrací z výběru; zelená nelze zapsat do vydání |
+| neověřený podklad, jiný druh či forma, pouze kontext, odpojený | blokováno | blokováno (kontrolní případy) |
+| způsobilý podklad | platná vazba | platná vazba (pozitivní kontrola) |
+
+**Pravidlo.** Trigger při založení i pohled `v_valid_reassessment` při každém výběru používají přímo `v_direct_support` (do pohledu přibyl sloupec `claim_id`), tedy tytéž podmínky jako přímá podpora verdiktu: plný text, ověření, zdroj jiný než `other`, přesná shoda druhu a formy či cesty a připojení jako `supports` k dané revizi. Kontroluje se konkrétní podklad vazby; dva jiné dobré zdroje závadu nenahradí.
+
+**Hranice.** Po zapsaném vydání (`content_release_item`) už původní varování není platné, a pozdější ztráta způsobilosti podkladu proto vydanou zelenou z výběru sama nestáhne a starou verzi neoživí; nápravu musí provést člověk novým stažením či vydáním (existující stavový model). **Technická způsobilost podkladu sama neprokazuje, že skutečně řeší důvod původního varování.** To posuzuje veterinární recenzent; počítač to ověřit nedokáže.
+
+**Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 71 testů prošlo. Proti schématu 0.6 (cdd2040) skončila stejná sada 16 selháními, všechna ve třech nových testech T008. Kontroly pro neověřený podklad, jiný druh či formu, kontext a odpojení v 0.6 už fungovaly. Android ani starší verze SQLite ověřeny nebyly.
+
+**Neuzavřeno:** atomický exportér a transakční zápis; správnost zdůvodnění a obsahu podkladu ověřuje jen člověk; pozdější ztráta podkladu po vydání (viz hranice); šedá s ověřeným `conditional_risk` se neblokuje; šedé s upozorněním na jiný druh se pravidlo netýká; přímý zápis do databáze nic nechrání; ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
 
 ### 2.3 Chování aplikace
 

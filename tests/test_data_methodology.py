@@ -859,6 +859,98 @@ class ExportGate(unittest.TestCase):
         self.assertIn("b", self.eligible())  # zelená je dál technicky způsobilá
         self.assertEqual(self.publishable(), ["a"])  # ale odkaz na podklad už neplatí
 
+    # ---- T008: konkrétní podklad přehodnocení musí splnit podmínky přímé podpory ----
+
+    def basis(self, cid="gc3", relation="supports", **kwargs):
+        """Třetí tvrzení připojené k zelené b; výchozí hodnoty = způsobilá přímá podpora."""
+        kwargs.setdefault("source", "gsrc3")
+        self.support(cid=cid, group=None, relation=None, finding="suitable", **kwargs)
+        if relation:
+            self.db.execute("INSERT INTO assessment_claim VALUES ('b',?,?)", (cid, relation))
+
+    def basis_ready(self, verdict="caution", finding="inconclusive", **kwargs):
+        self.warning(verdict, finding)
+        self.green()
+        self.basis(**kwargs)
+
+    def test_basis_must_meet_direct_support_conditions_on_insert(self):
+        cases = {
+            "abstract only": {"access": "abstract"},
+            "snippet": {"access": "snippet"},
+            "unavailable": {"access": "unavailable"},
+            "source type other": {"source_type": "other"},
+            "unverified": {"verified": None},
+            "other species": {"species": "s2"},
+            "other form": {"form": "f2"},
+            "other route": {"form": "f3"},
+            "no matched form": {"form": None},
+            "attached only as context": {"relation": "context"},
+            "not attached": {"relation": None},
+        }
+        for verdict in ("unsafe", "caution"):
+            for name, kwargs in cases.items():
+                with self.subTest(verdict=verdict, case=name), self.scenario():
+                    self.basis_ready(verdict, "inconclusive", **kwargs)
+                    self.assertIn("b", self.eligible())  # dva jiné dobré zdroje zelenou drží
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        self.reassess(basis="gc3")
+                    self.assertEqual(self.publishable(), ["a"])
+                    self.assertIn("green_without_valid_reassessment_keeps_warning", self.attention())
+
+    def test_qualified_basis_is_accepted(self):
+        for verdict in ("unsafe", "caution"):
+            with self.subTest(verdict=verdict), self.scenario():
+                self.basis_ready(verdict)
+                self.reassess(basis="gc3")
+                self.assertEqual(self.publishable(), ["b"])
+
+    def test_basis_loses_effect_when_its_qualification_is_lost_later(self):
+        losses = {
+            "abstract": "UPDATE claim SET access_level='abstract' WHERE claim_id='gc3'",
+            "unavailable": "UPDATE claim SET access_level='unavailable' WHERE claim_id='gc3'",
+            "source other": "UPDATE source SET source_type='other' WHERE source_id='gsrc3'",
+            "unverified": "UPDATE claim SET verified_by=NULL WHERE claim_id='gc3'",
+            "other species": "UPDATE claim SET matched_species_id='s2' WHERE claim_id='gc3'",
+            "other form": "UPDATE claim SET matched_form_id='f2' WHERE claim_id='gc3'",
+            "now context": "UPDATE assessment_claim SET relation='context' "
+                           "WHERE assessment_id='b' AND claim_id='gc3'",
+            "detached": "DELETE FROM assessment_claim WHERE assessment_id='b' AND claim_id='gc3'",
+        }
+        for verdict in ("unsafe", "caution"):
+            for name, sql in losses.items():
+                with self.subTest(verdict=verdict, loss=name), self.scenario():
+                    self.basis_ready(verdict)
+                    self.reassess(basis="gc3")
+                    self.assertEqual(self.publishable(), ["b"])
+                    self.db.execute(sql)
+                    self.assertIn("b", self.eligible())  # obecná pravidla zelené jsou dál splněna
+                    self.assertEqual(self.publishable(), ["a"])
+                    self.assertIn("green_without_valid_reassessment_keeps_warning", self.attention())
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        self.release("b")
+                    self.assertEqual(
+                        self.db.execute("SELECT COUNT(*) FROM content_release_item").fetchone()[0], 0)
+
+    def test_defective_basis_inserted_around_the_trigger_is_still_ignored(self):
+        for name, kwargs in (("abstract", {"access": "abstract"}),
+                             ("source other", {"source_type": "other"})):
+            with self.subTest(case=name), self.scenario():
+                self.basis_ready("caution", "inconclusive", **kwargs)
+                self.db.execute("DROP TRIGGER reassessment_structure")  # jen pro tuto zkoušku
+                self.reassess(basis="gc3")
+                self.assertEqual(self.publishable(), ["a"])
+                self.assertIn("green_without_valid_reassessment_keeps_warning", self.attention())
+
+    def test_released_replacement_stays_when_basis_later_degrades(self):
+        self.basis_ready("caution")
+        self.reassess(basis="gc3")
+        self.release("b")
+        self.db.execute("UPDATE claim SET access_level='abstract' WHERE claim_id='gc3'")
+        # Hranice: po zapsaném vydání už původní varování není platné (nahrazené), takže pozdější
+        # ztráta podkladu vydanou zelenou sama nestáhne; řeší to jen nové vydání/stažení člověkem.
+        self.assertEqual(self.publishable(), ["b"])  # starou verzi a staré varování nic neoživí
+        self.assertNotIn("a", self.publishable())
+
     def test_multiple_warnings_are_not_bypassed(self):
         with self.scenario():
             self.warning("caution", "inconclusive")

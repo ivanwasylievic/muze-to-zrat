@@ -861,12 +861,12 @@ class ExportGate(unittest.TestCase):
 
     # ---- T008: konkrétní podklad přehodnocení musí splnit podmínky přímé podpory ----
 
-    def basis(self, cid="gc3", relation="supports", **kwargs):
+    def basis(self, cid="gc3", relation="supports", aid="b", **kwargs):
         """Třetí tvrzení připojené k zelené b; výchozí hodnoty = způsobilá přímá podpora."""
-        kwargs.setdefault("source", "gsrc3")
+        kwargs.setdefault("source", "gsrc" + cid[2:])
         self.support(cid=cid, group=None, relation=None, finding="suitable", **kwargs)
         if relation:
-            self.db.execute("INSERT INTO assessment_claim VALUES ('b',?,?)", (cid, relation))
+            self.db.execute("INSERT INTO assessment_claim VALUES (?,?,?)", (aid, cid, relation))
 
     def basis_ready(self, verdict="caution", finding="inconclusive", **kwargs):
         self.warning(verdict, finding)
@@ -941,15 +941,122 @@ class ExportGate(unittest.TestCase):
                 self.assertEqual(self.publishable(), ["a"])
                 self.assertIn("green_without_valid_reassessment_keeps_warning", self.attention())
 
-    def test_released_replacement_stays_when_basis_later_degrades(self):
-        self.basis_ready("caution")
+    # ---- T009: vydaná zelená platí jen dokud platí přehodnocení, na kterém stojí ----
+
+    LOSSES = {
+        "abstract": "UPDATE claim SET access_level='abstract' WHERE claim_id='gc3'",
+        "unavailable": "UPDATE claim SET access_level='unavailable' WHERE claim_id='gc3'",
+        "source other": "UPDATE source SET source_type='other' WHERE source_id='gsrc3'",
+        "unverified": "UPDATE claim SET verified_by=NULL WHERE claim_id='gc3'",
+        "other species": "UPDATE claim SET matched_species_id='s2' WHERE claim_id='gc3'",
+        "other form": "UPDATE claim SET matched_form_id='f2' WHERE claim_id='gc3'",
+        "now context": "UPDATE assessment_claim SET relation='context' "
+                       "WHERE assessment_id='b' AND claim_id='gc3'",
+        "detached": "DELETE FROM assessment_claim WHERE assessment_id='b' AND claim_id='gc3'",
+    }
+
+    def released_green(self, verdict="caution"):
+        self.basis_ready(verdict)
         self.reassess(basis="gc3")
         self.release("b")
-        self.db.execute("UPDATE claim SET access_level='abstract' WHERE claim_id='gc3'")
-        # Hranice: po zapsaném vydání už původní varování není platné (nahrazené), takže pozdější
-        # ztráta podkladu vydanou zelenou sama nestáhne; řeší to jen nové vydání/stažení člověkem.
-        self.assertEqual(self.publishable(), ["b"])  # starou verzi a staré varování nic neoživí
-        self.assertNotIn("a", self.publishable())
+
+    def count(self, table):
+        return self.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    def test_valid_release_keeps_recorded_basis_and_next_selection(self):
+        for verdict in ("unsafe", "caution"):
+            with self.subTest(verdict=verdict), self.scenario():
+                self.released_green(verdict)
+                self.assertEqual(self.count("content_release_basis"), 1)
+                self.assertEqual(self.publishable(), ["b"])
+                self.assertEqual(self.publishable(), ["b"])  # i při dalším výběru; a se neoživí
+                self.assertEqual(self.attention(), [])
+
+    def test_lost_basis_after_release_stops_green_and_keeps_history(self):
+        for verdict in ("unsafe", "caution"):
+            for name, sql in self.LOSSES.items():
+                with self.subTest(verdict=verdict, loss=name), self.scenario():
+                    self.released_green(verdict)
+                    self.db.execute(sql)
+                    self.assertIn("b", self.eligible())  # dva jiné dobré zdroje obecná pravidla plní
+                    self.assertEqual(self.publishable(), [])  # zelená se nevydá, varování se neoživí
+                    self.assertIn("released_green_basis_claim_lost", self.attention())
+                    self.assertEqual(self.count("content_release_item"), 1)   # historie zůstává
+                    self.assertEqual(self.count("content_release_basis"), 1)
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        self.release("b", release_id="rel2")
+                    self.assertEqual(self.count("content_release_item"), 1)
+                    self.assertEqual(self.count("content_release_basis"), 1)
+
+    def test_invalid_linked_review_after_release_is_reported_with_reason(self):
+        self.released_green()
+        self.db.execute("INSERT INTO review VALUES ('r2','b','veterinary','Synthetic reviewer',"
+                        "'Test only','approve',?,NULL)", (self.today,))
+        self.db.execute("UPDATE review SET review_date=? WHERE review_id='r-b'", (self.tomorrow,))
+        self.assertIn("b", self.eligible())  # jiné platné schválení zelenou drží
+        self.assertEqual(self.publishable(), [])
+        self.assertIn("released_green_review_invalid", self.attention())
+
+    def test_green_no_longer_eligible_after_release_is_reported(self):
+        self.released_green()
+        self.decide("b", "reject")
+        self.assertEqual(self.publishable(), [])
+        self.assertIn("released_green_no_longer_eligible", self.attention())
+
+    def test_new_approved_warning_can_follow_lost_basis(self):
+        self.released_green()
+        self.db.execute(self.LOSSES["abstract"])
+        self.assertEqual(self.publishable(), [])
+        self.version("w3", 3, verdict="unsafe", state="vet_approved", approve=True)
+        self.assertEqual(self.publishable(), ["w3"])
+        self.release("w3", release_id="rel3")
+        self.assertEqual(self.publishable(), ["w3"])
+
+    def test_several_reassessed_warnings_each_basis_matters(self):
+        for degraded in ("gc3", "gc4"):
+            with self.subTest(degraded=degraded), self.scenario():
+                self.warning("caution", "inconclusive")
+                self.version("w2", 2, verdict="unsafe", state="vet_approved", approve=True)
+                self.green("c", 3)
+                self.basis("gc3", aid="c")
+                self.basis("gc4", aid="c")
+                self.reassess(warning="a", green="c", basis="gc3")
+                self.reassess(warning="w2", green="c", basis="gc4")
+                self.release("c")
+                self.assertEqual(self.count("content_release_basis"), 2)
+                self.assertEqual(self.publishable(), ["c"])
+                self.db.execute(f"UPDATE claim SET access_level='abstract' WHERE claim_id='{degraded}'")
+                self.assertEqual(self.publishable(), [])
+                self.assertIn("released_green_basis_claim_lost", self.attention())
+
+    def test_unrelated_record_is_not_affected(self):
+        self.released_green()
+        self.db.execute("""INSERT INTO assessment
+            (assessment_id,species_id,form_id,verdict,unknown_reason,workflow_state,review_due)
+            VALUES ('x','s2','f1','unknown','insufficient','vet_approved',?)""", (self.tomorrow,))
+        self.db.execute("INSERT INTO assessment_text VALUES ('x','cs','T','P'),('x','en','T','C')")
+        self.db.execute("INSERT INTO review VALUES ('rx','x','veterinary','Synthetic reviewer',"
+                        "'Test only','approve',?,NULL)", (self.today,))
+        self.db.execute(self.LOSSES["abstract"])
+        self.assertEqual(self.publishable(), ["x"])
+
+    def test_green_without_replaced_warning_records_no_basis(self):
+        self.setup_green()
+        self.release("a")
+        self.assertEqual(self.count("content_release_basis"), 0)
+        self.assertEqual(self.publishable(), ["a"])
+
+    def test_release_basis_is_immutable_and_rolls_back_with_failed_release(self):
+        self.basis_ready("caution")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.release("b")  # bez přehodnocení výběrem neprojde
+        self.assertEqual(self.count("content_release_basis"), 0)
+        self.reassess(basis="gc3")
+        self.release("b")
+        for sql in ("DELETE FROM content_release_basis",
+                    "UPDATE content_release_basis SET release_id='rel1'"):
+            with self.subTest(sql=sql), self.assertRaises(sqlite3.IntegrityError):
+                self.db.execute(sql)
 
     def test_multiple_warnings_are_not_bypassed(self):
         with self.scenario():

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.2, 2026-12-10 |
-| Autor | Claude (návrh); Dot (technická revize, IKu Studio) |
+| Verze | 0.3, 2026-12-11 |
+| Autor | Claude (návrh, opravy 0.3); Dot (technická revize 0.2, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -32,7 +32,7 @@ species ──┐
           ├── assessment ──┬── assessment_text (cs / en)
 item ── item_form ─┘       ├── assessment_hazard
   │                        ├── assessment_claim ── claim ── source
-  └── item_alias           ├── evidence_gap
+  └── item_alias           ├── evidence_gap          evidence_family ── claim
                            └── review
 content_release (verze exportu do aplikace)
 ```
@@ -124,7 +124,26 @@ CREATE TABLE source (
   url         TEXT,
   doi         TEXT,
   license_note TEXT,
-  CHECK (url IS NOT NULL OR doi IS NOT NULL)
+  CHECK (url IS NOT NULL OR doi IS NOT NULL),
+  -- DOI jen v kanonickém tvaru: malými písmeny, bez mezer a bez předpony.
+  CHECK (doi IS NULL OR (doi = lower(doi) AND doi GLOB '10.?*/?*' AND doi NOT GLOB ('*[ ' || char(9,10,13) || ']*'))),
+  -- URL bez mezer a kotvy; odkaz na doi.org patří do pole doi.
+  CHECK (url IS NULL OR ((url GLOB 'https://?*' OR url GLOB 'http://?*')
+         AND url NOT GLOB ('*[ #' || char(9,10,13) || ']*') AND lower(url) NOT LIKE '%doi.org/%'))
+);
+
+CREATE UNIQUE INDEX source_doi_identity ON source (doi);
+-- http/https, 'www.', velikost písmen a koncové lomítko nezakládají nový pramen.
+CREATE UNIQUE INDEX source_url_identity ON source (
+  rtrim(replace(replace(replace(lower(url), 'https://', ''), 'http://', ''), 'www.', ''), '/')
+);
+
+-- Důkazní rodina = jeden původní soubor dat; identifikuje ji jeho primární pramen.
+CREATE TABLE evidence_family (
+  family_id         TEXT NOT NULL PRIMARY KEY
+                    CHECK (family_id <> '' AND family_id NOT GLOB '*[^a-z0-9_-]*'),
+  primary_source_id TEXT NOT NULL UNIQUE REFERENCES source,
+  description       TEXT NOT NULL CHECK (length(trim(description)) > 0)
 );
 
 CREATE TABLE claim (
@@ -134,7 +153,9 @@ CREATE TABLE claim (
   item_tested    TEXT NOT NULL,               -- forma a cesta expozice uvedené ve zdroji
   matched_species_id TEXT REFERENCES species, -- vyplnit až po kontrole přesné shody
   matched_form_id    TEXT REFERENCES item_form,
-  evidence_group     TEXT CHECK (evidence_group IS NULL OR length(trim(evidence_group)) > 0),
+  evidence_group     TEXT REFERENCES evidence_family,  -- NULL = původ neověřen
+  finding        TEXT NOT NULL CHECK (finding IN
+                 ('serious_harm','conditional_risk','suitable','no_harm_observed','inconclusive')),
   summary        TEXT NOT NULL,               -- vlastní slova, ne opis
   locator        TEXT NOT NULL,               -- kapitola, strana, sekce, abstrakt
   evidence_kind  TEXT NOT NULL CHECK (evidence_kind IN
@@ -182,7 +203,9 @@ SELECT a.assessment_id, c.source_id, c.evidence_group
 FROM assessment a
 JOIN assessment_claim ac USING (assessment_id)
 JOIN claim c USING (claim_id)
+JOIN source s USING (source_id)
 WHERE ac.relation = 'supports'
+  AND s.source_type <> 'other'
   AND c.access_level = 'full_text' AND c.verified_by IS NOT NULL
   AND c.matched_species_id = a.species_id AND c.matched_form_id = a.form_id;
 
@@ -196,12 +219,11 @@ WHERE a.workflow_state = 'vet_approved'
     WHERE r.assessment_id = a.assessment_id AND r.role = 'veterinary'
       AND r.decision = 'approve' AND r.review_date <= date('now')
       AND a.review_due >= r.review_date
-      AND NOT EXISTS (
-        SELECT 1 FROM review newer
-        WHERE newer.assessment_id = r.assessment_id AND newer.role = 'veterinary'
-          AND (newer.review_date > r.review_date
-               OR (newer.review_date = r.review_date AND newer.decision <> 'approve'))
-      )
+  )
+  -- Zapsané zamítnutí nebo vrácení verze ji blokuje trvale, bez ohledu na datum.
+  AND NOT EXISTS (
+    SELECT 1 FROM review r
+    WHERE r.assessment_id = a.assessment_id AND r.role = 'veterinary' AND r.decision <> 'approve'
   )
   AND (SELECT COUNT(*) FROM assessment_text t WHERE t.assessment_id = a.assessment_id) = 2
   AND (
@@ -219,20 +241,67 @@ WHERE a.workflow_state = 'vet_approved'
                         WHERE c.assessment_id = a.assessment_id AND c.relation = 'contradicts')
         AND NOT EXISTS (SELECT 1 FROM evidence_gap g
                         WHERE g.assessment_id = a.assessment_id AND g.resolved = 0)
+        -- Ověřená závažná újma blokuje i bez připojení k hodnocení.
+        AND NOT EXISTS (SELECT 1 FROM claim h
+                        WHERE h.finding = 'serious_harm' AND h.verified_by IS NOT NULL
+                          AND h.matched_species_id = a.species_id AND h.matched_form_id = a.form_id)
       ))
     )
   )
-  AND a.version = (SELECT MAX(b.version) FROM assessment b
-                   WHERE b.species_id = a.species_id AND b.form_id = a.form_id);
+  -- Novější verze nahrazuje starší. Jediná výjimka: červené varování zůstává,
+  -- dokud žádná novější verze nedostala veterinární schválení.
+  AND NOT EXISTS (
+    SELECT 1 FROM assessment b
+    WHERE b.species_id = a.species_id AND b.form_id = a.form_id AND b.version > a.version
+      AND (a.verdict <> 'unsafe' OR (
+        b.workflow_state IN ('vet_approved','rejected','withdrawn')
+        AND EXISTS (SELECT 1 FROM review r
+                    WHERE r.assessment_id = b.assessment_id AND r.role = 'veterinary'
+                      AND r.decision = 'approve' AND r.review_date <= date('now'))
+      ))
+  );
 ```
 
-Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z názvu nebo z příznaku u odkazu. Jiná část, úprava nebo cesta expozice musí být u posuzované formy pouze kontext, ne podpora verdiktu. `evidence_group` označuje původní nezávislý soubor dat, nikoli web či článek. Stejná studie nebo stejný soubor zvířat dostanou stejnou skupinu i při více zdrojích; bez ověření původu nevyplňovat.
+Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z názvu nebo z příznaku u odkazu. Jiná část, úprava nebo cesta expozice musí být u posuzované formy pouze kontext, ne podpora verdiktu.
 
-Při více veterinárních rozhodnutích rozhoduje nejnovější datum. Konflikt v témže dni blokuje export a vyžaduje nové doložené rozhodnutí. Budoucí rozhodnutí, chybějící nebo propadlá platnost blokují export. Platnost stanoví recenzent; návrh intervalu je v kap. 5.2. Změny důkazů, verdiktu, překladu nebo podmínek po schválení patří do nové verze, ne do tiché editace schválené verze. Tento invariant musí vynutit budoucí editor a export; přímé SQLite zápisy jej samy nevynucují.
+**Zjištění (`finding`)** zadává člověk strukturovaně, nikdy se neodhaduje z textu. Ověřené `serious_harm` pro stejný druh a přesnou formu (včetně cesty expozice) zablokuje zelenou, i když tvrzení není k hodnocení připojeno. Platí to i pro zdroj typu `other`, protože jde jen o zablokování. Na jiný druh ani jinou formu se újma tímto pravidlem nepřenáší.
 
-Exportér musí výslovně číst jen `v_publishable` v jedné transakci, nikoli kopírovat pracovní databázi, a zaznamenat datum a seznam verzí v exportu. Před publikací musí ověřit správné použití skupin důkazů, odborné posouzení rozporů, shodu překladů a schválení vlastníkem. Pohled sám neprokazuje odbornost ani bezpečnost. Reprodukovatelná technická kontrola: `python3 tests/test_data_methodology.py` z kořene repozitáře; pouze fiktivní záznamy, žádný export skutečných verdiktů.
+**Identita zdrojů.** DOI se ukládá v kanonickém tvaru a je jedinečné. URL se pro porovnání zbavuje protokolu, `www.`, velikosti písmen a koncového lomítka. Porovnání je záměrně přísné a může výjimečně odmítnout dvě různé adresy lišící se jen velikostí písmen. `evidence_family` má kód z malých písmen, číslic, `_` a `-` a váže se na jeden primární pramen. Zdroj typu `other` nepodporuje žádný verdikt. Technická deduplikace **nenahrazuje posouzení nezávislosti**: dvě různé adresy téhož díla nebo dva soubory dat o týchž zvířatech musí odhalit kontrolor.
 
-Pozn.: pokud je nejnovější verze hodnocení teprve rozpracovaná nebo stažená, pohled nevrátí ani starší schválenou verzi. Je to záměr – aplikace pak ukáže „neznámé“.
+**Rozhodnutí veterináře.** Jakékoli zapsané `reject` nebo `return` s rolí `veterinary` blokuje danou verzi trvale, i když nese dřívější datum než schválení. Nové schválení téže verze nepomůže; je nutná nová verze. Budoucí schválení, chybějící nebo propadlá platnost blokují export. Platnost stanoví recenzent; návrh intervalu je v kap. 5.2.
+
+**Verze.** Exportuje se nejvýše jedna verze pro druh a formu:
+
+| Stav | Export |
+|---|---|
+| platné červené v1 + novější koncept (i zamítnutý nebo stažený bez schválení) | v1 zůstává červená |
+| platné červené v1 + řádně schválená v2 | jen v2 |
+| v2 kdysi veterinářem schválená, potom zamítnutá, stažená nebo propadlá | nic; starší verze se neobnovuje |
+| červené stažené, zamítnuté nebo propadlé, bez náhrady | nic; nikdy zelená |
+| zelená, oranžová nebo šedá v1 + jakákoli novější verze | v1 se neexportuje |
+
+Chybějící záznam aplikace ukazuje šedě. Za „schválenou náhradu“ se považuje verze se stavem `vet_approved`, `rejected` nebo `withdrawn` a s veterinárním `approve` s datem nejpozději dnes. Projde-li takové schválení, ale verze nesplní ostatní podmínky exportu, výsledek je šedá, ne návrat ke starší verzi.
+
+**Hranice offline platnosti.** Pohled hodnotí stav jen v okamžiku exportu. Zařízení se o stažení nebo zamítnutí dozví až s aktualizací obsahu. Export proto musí nést `review_due`; po tomto datu aplikace nesmí záznam zobrazovat jako platný verdikt a nikdy jako zelenou. Chování se zatím neprogramuje.
+
+Změny důkazů, verdiktu, překladu nebo podmínek po schválení patří do nové verze, ne do tiché editace schválené verze. Tento invariant musí vynutit budoucí editor a export; přímé SQLite zápisy (úpravy, mazání, `INSERT OR REPLACE`) jej samy nevynucují.
+
+Exportér musí výslovně číst jen `v_publishable` v jedné transakci, nikoli kopírovat pracovní databázi, a zaznamenat datum a seznam verzí v exportu. Před publikací musí ověřit správné použití důkazních rodin, odborné posouzení rozporů, shodu překladů a schválení vlastníkem. Pohled sám neprokazuje odbornost ani bezpečnost. Reprodukovatelná technická kontrola: `python3 tests/test_data_methodology.py` z kořene repozitáře; pouze fiktivní záznamy, žádný export skutečných verdiktů.
+
+### 2.2.1 Změny 0.3 a zbývající mezery
+
+| Nález (CLAUDE_REVIEW_002) | 0.2 | 0.3 |
+|---|---|---|
+| E3: zelená s nepřipojenou ověřenou závažnou újmou | exportovala se | blokována |
+| I1: skupiny `g1` a `G1` | exportovala se | nekanonický kód odmítnut |
+| I2: dva řádky se stejnou URL nebo DOI | exportovala se | zápis odmítnut |
+| I3: dva zdroje typu `other` | exportovala se | nezapočítají se |
+| V1, V2: zamítnutí nebo vrácení se starším datem | exportovalo se | blokováno |
+| R1: koncept skryje červené varování | skryl | varování zůstává |
+
+**Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): `python3 tests/test_data_methodology.py` – 36 testů, všechny prošly. Tytéž scénáře upravené jen o chybějící sloupec a tabulku proti schématu z `7f921fa` selhaly pro E3, I1 (kód rodiny), I2, I3, V1–V2 a R1. Android ani starší verze SQLite ověřeny nebyly.
+
+Záměrně neřešeno a stále otevřené: ostatní nálezy E1, E2, E4–E7 (druhová shoda textu, soulad `finding` s verdiktem, újma u jiného druhu, překryv forem, rizika u zelené a oranžové), `conditional_risk` bez připojení zelenou neblokuje, V3–V8 (ochrana databáze, `source_check`, identita schvalovatelů), R2–R4, U1–U4, A1–A4. Stejně jako dřív koncept skryje **oranžové** varování; rozšíření výjimky z červené vyžaduje rozhodnutí koordinátora.
 
 ### 2.3 Chování aplikace
 

@@ -21,6 +21,7 @@ class ExportGate(unittest.TestCase):
                                        ('s2','Synthetic two','s2','s2');
             INSERT INTO item (item_id,item_type,name_cs,name_en)
               VALUES ('i','food','syntetické','synthetic');
+            INSERT INTO item_form VALUES ('other-item-form','i','p2','raw','oral');
             INSERT INTO item_form VALUES ('f1','i','p1','raw','oral'),
               ('f2','i','p1','cooked','oral'), ('f3','i','p1','raw','other');
         """)
@@ -51,20 +52,42 @@ class ExportGate(unittest.TestCase):
             self.review(decision=decision, when=when)
 
     def support(self, cid="c1", source="src1", group="g1", species="s1", form="f1",
-                access="full_text", verified="Fixture", relation="supports"):
-        self.db.execute("""
-            INSERT OR IGNORE INTO source (source_id,source_type,title,url)
-            VALUES (?,'other','Synthetic fixture','https://example.invalid')
-        """, (source,))
+                access="full_text", verified="Fixture", relation="supports",
+                finding=None, source_type="peer_reviewed"):
+        if finding is None:
+            verdict = self.db.execute(
+                "SELECT verdict FROM assessment WHERE assessment_id='a'").fetchone()[0]
+            finding = "serious_harm" if verdict == "unsafe" else "suitable"
+        if not self.db.execute("SELECT 1 FROM source WHERE source_id=?", (source,)).fetchone():
+            self.source(source, source_type=source_type)
+        if group is not None:
+            self.family(group)
         self.db.execute("""
             INSERT INTO claim
               (claim_id,source_id,species_tested,item_tested,matched_species_id,
-               matched_form_id,evidence_group,summary,locator,evidence_kind,access_level,
+               matched_form_id,evidence_group,finding,summary,locator,evidence_kind,access_level,
                date_accessed,verified_by)
-            VALUES (?,?,'Recorded species','Recorded form',?,?,?,'Summary','Section',
+            VALUES (?,?,'Recorded species','Recorded form',?,?,?,?,'Summary','Section',
                     'experimental',?,?,?)
-        """, (cid, source, species, form, group, access, self.today, verified))
-        self.db.execute("INSERT INTO assessment_claim VALUES ('a',?,?)", (cid, relation))
+        """, (cid, source, species, form, group, finding, access, self.today, verified))
+        if relation:
+            self.db.execute("INSERT INTO assessment_claim VALUES ('a',?,?)", (cid, relation))
+
+    def source(self, source_id, source_type="peer_reviewed", url="auto", doi=None):
+        if url == "auto":
+            url = f"https://example.invalid/{source_id}"
+        self.db.execute(
+            "INSERT INTO source (source_id,source_type,title,url,doi) "
+            "VALUES (?,?,'Synthetic fixture',?,?)", (source_id, source_type, url, doi))
+
+    def family(self, family_id):
+        """Založí rodinu s vlastním primárním pramenem, pokud ještě není."""
+        if not self.db.execute(
+                "SELECT 1 FROM evidence_family WHERE family_id=?", (family_id,)).fetchone():
+            primary = f"primary-{family_id}"
+            self.source(primary)
+            self.db.execute("INSERT INTO evidence_family VALUES (?,?,'Synthetic data set')",
+                            (family_id, primary))
 
     def test_defaults_create_unknown_draft(self):
         self.db.execute(
@@ -204,9 +227,7 @@ class ExportGate(unittest.TestCase):
         self.assertEqual(self.publishable(), [])
 
     def test_newer_draft_or_withdrawal_does_not_fall_back(self):
-        self.assessment()
-        self.support()
-        self.assertEqual(self.publishable(), ["a"])
+        self.setup_green()
         self.db.execute("""INSERT INTO assessment
             (assessment_id,species_id,form_id,version) VALUES ('b','s1','f1',2)""")
         self.assertEqual(self.publishable(), [])
@@ -216,6 +237,192 @@ class ExportGate(unittest.TestCase):
     def test_draft_never_exported_even_if_review_rows_exist(self):
         self.assessment(state="draft")
         self.support()
+        self.assertEqual(self.publishable(), [])
+
+    # ---- 0.3: E3
+    def test_unlinked_verified_serious_harm_blocks_green(self):
+        for access in ("full_text", "abstract"):
+            with self.subTest(access=access):
+                self.db.execute("SAVEPOINT scenario")
+                self.setup_green()
+                self.support(cid="h", source="harm", group=None, relation=None,
+                             finding="serious_harm", access=access)
+                self.assertEqual(self.publishable(), [])
+                self.db.execute("ROLLBACK TO scenario")
+                self.db.execute("RELEASE scenario")
+
+    def test_harm_is_not_transferred_or_guessed(self):
+        self.setup_green()
+        for idx, kwargs in enumerate((
+            {"species": "s2"}, {"form": "f2"}, {"form": "f3"}, {"form": "other-item-form"},
+            {"verified": None}, {"finding": "inconclusive"},
+        )):
+            with self.subTest(kwargs=kwargs):
+                args = {"finding": "serious_harm", **kwargs}
+                self.support(cid=f"h{idx}", source=f"harm{idx}", group=None, relation=None, **args)
+                self.assertEqual(self.publishable(), ["a"])
+
+    def test_finding_is_mandatory(self):
+        self.source("src")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("""INSERT INTO claim (claim_id,source_id,species_tested,item_tested,
+                summary,locator,evidence_kind,access_level,date_accessed)
+                VALUES ('c','src','x','x','x','x','review','full_text',?)""", (self.today,))
+
+    # ---- 0.3: I1-I3
+    def assert_refused(self, fn, *args, **kwargs):
+        with self.assertRaises(sqlite3.IntegrityError):
+            fn(*args, **kwargs)
+
+    def test_duplicate_or_non_canonical_url_and_doi(self):
+        self.source("one", url="https://example.invalid/paper", doi="10.0000/synthetic")
+        for idx, url in enumerate((
+            "https://example.invalid/paper", "http://example.invalid/paper/",
+            "https://www.EXAMPLE.invalid/Paper", "https://example.invalid/paper#abstract",
+            " https://example.invalid/other", "https://doi.org/10.0000/synthetic",
+        )):
+            with self.subTest(url=url):
+                self.assert_refused(self.source, f"u{idx}", url=url)
+        for idx, doi in enumerate((
+            "10.0000/synthetic", "10.0000/SYNTHETIC", " 10.0000/synthetic",
+            "doi:10.0000/synthetic", "https://doi.org/10.0000/synthetic",
+        )):
+            with self.subTest(doi=doi):
+                self.assert_refused(self.source, f"d{idx}", url=None, doi=doi)
+
+    def test_ordinary_urls_and_dois_are_accepted(self):
+        """Kontrola proti příliš přísnému pravidlu (písmena t, r, n; tabulátor)."""
+        self.source("ok1", url="https://example.invalid/transport/nutrition", doi="10.0000/trn.1")
+        self.source("ok2", url="https://example.invalid/transport/other", doi="10.0000/trn.2")
+        self.assert_refused(self.source, "bad", url="https://example.invalid/a\tb")
+
+    def test_family_identity(self):
+        self.family("g1")
+        self.source("another")
+        for family_id in ("G1", "g1 ", " g1", "g 1", ""):
+            with self.subTest(family_id=family_id):
+                self.assert_refused(self.db.execute,
+                    "INSERT INTO evidence_family VALUES (?,'another','x')", (family_id,))
+        # stejný primární pramen nesmí založit druhou rodinu
+        self.assert_refused(self.db.execute,
+            "INSERT INTO evidence_family VALUES ('g2','primary-g1','x')")
+
+    def test_claim_cannot_use_unregistered_family_spelling(self):
+        self.assessment(verdict="safe_conditional")
+        self.support()
+        self.source("src2")
+        for spelling in ("G1", "g1 ", "unknown"):
+            with self.subTest(spelling=spelling):
+                self.assert_refused(self.db.execute, """INSERT INTO claim
+                    (claim_id,source_id,species_tested,item_tested,evidence_group,finding,summary,
+                     locator,evidence_kind,access_level,date_accessed)
+                    VALUES ('x','src2','x','x',?,'suitable','x','x','review','full_text',?)""",
+                    (spelling, self.today))
+
+    def test_type_other_never_supports(self):
+        for verdict in ("safe_conditional", "unsafe"):
+            with self.subTest(verdict=verdict):
+                self.db.execute("SAVEPOINT scenario")
+                self.assessment(verdict=verdict)
+                self.support(source_type="other")
+                self.support(cid="c2", source="src2", group="g2", source_type="other")
+                self.assertEqual(self.publishable(), [])
+                self.db.execute("ROLLBACK TO scenario")
+                self.db.execute("RELEASE scenario")
+
+    def test_positive_control_two_distinct_sources_and_families(self):
+        self.assessment(verdict="safe_conditional")
+        self.support(source="study-a", group="family-a")
+        self.support(cid="c2", source="study-b", group="family-b")
+        self.assertEqual(self.publishable(), ["a"])
+
+    # ---- 0.3: V1-V2
+    def test_backdated_rejection_or_return_blocks_and_cannot_be_reapproved(self):
+        for decision in ("reject", "return"):
+            with self.subTest(decision=decision):
+                self.db.execute("SAVEPOINT scenario")
+                self.assessment()
+                self.support()
+                self.assertEqual(self.publishable(), ["a"])
+                self.review(review_id="r2", decision=decision, when=self.yesterday)
+                self.assertEqual(self.publishable(), [])
+                self.review(review_id="r3")
+                self.assertEqual(self.publishable(), [])
+                self.db.execute("ROLLBACK TO scenario")
+                self.db.execute("RELEASE scenario")
+
+    # ---- 0.3: R1
+    def version(self, aid, number, verdict="unsafe", state="draft", approve=False, when=None):
+        """Další verze téhož druhu a formy; volitelně úplná a veterinárně schválená."""
+        self.db.execute("""INSERT INTO assessment
+            (assessment_id,species_id,form_id,version,verdict,unknown_reason,workflow_state,review_due)
+            VALUES (?,'s1','f1',?,?,?,?,?)""",
+            (aid, number, verdict, "insufficient" if verdict == "unknown" else None,
+             state, self.tomorrow))
+        for lang in ("cs", "en"):
+            self.db.execute("INSERT INTO assessment_text VALUES (?,?,'Test','Podmínka')", (aid, lang))
+        if verdict == "unsafe":
+            self.db.execute("INSERT INTO assessment_claim VALUES (?,'c1','supports')", (aid,))
+        if approve:
+            self.db.execute(
+                "INSERT INTO review VALUES (?,?,'veterinary','Synthetic reviewer','Test only',"
+                "'approve',?,NULL)", (f"r-{aid}", aid, when or self.today))
+
+    def red(self):
+        self.assessment()
+        self.support()
+        self.assertEqual(self.publishable(), ["a"])
+
+    def test_draft_does_not_hide_valid_red_warning(self):
+        self.red()
+        self.version("b", 2, verdict="unknown")
+        for state in ("draft", "source_checked", "withdrawn", "rejected"):
+            with self.subTest(state=state):
+                self.db.execute(
+                    "UPDATE assessment SET workflow_state=? WHERE assessment_id='b'", (state,))
+                self.assertEqual(self.publishable(), ["a"])
+
+    def test_draft_with_review_row_or_future_approval_does_not_replace(self):
+        self.red()
+        self.version("b", 2, approve=True)  # stav stále draft
+        self.version("c", 3, state="vet_approved", approve=True, when=self.tomorrow)
+        self.assertEqual(self.publishable(), ["a"])
+
+    def test_properly_approved_replacement(self):
+        self.red()
+        self.version("b", 2, state="vet_approved", approve=True)
+        self.assertEqual(self.publishable(), ["b"])
+        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='b'")
+        self.assertEqual(self.publishable(), [])  # starší verze se neobnovuje
+
+    def test_withdrawn_rejected_or_expired_red_is_not_a_verdict(self):
+        for sql in ("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='a'",
+                    "UPDATE assessment SET workflow_state='rejected' WHERE assessment_id='a'",
+                    "UPDATE assessment SET review_due=date('now','-1 day') WHERE assessment_id='a'",
+                    "INSERT INTO review VALUES ('x','a','veterinary','F','Test','reject',"
+                    "date('now'),NULL)"):
+            with self.subTest(sql=sql):
+                self.db.execute("SAVEPOINT scenario")
+                self.red()
+                self.version("b", 2, verdict="unknown")
+                self.db.execute(sql)
+                self.assertEqual(self.publishable(), [])
+                self.db.execute("ROLLBACK TO scenario")
+                self.db.execute("RELEASE scenario")
+
+    def test_old_green_never_returns(self):
+        self.setup_green()
+        self.version("b", 2, state="vet_approved", approve=True)  # červená náhrada
+        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='b'")
+        self.assertNotIn("a", self.publishable())
+
+    def test_amber_still_hidden_by_draft(self):
+        """Dokumentuje současnou hranici: výjimka platí jen pro červenou."""
+        self.assessment(verdict="caution")
+        self.support()
+        self.assertEqual(self.publishable(), ["a"])
+        self.db.execute("""INSERT INTO assessment
+            (assessment_id,species_id,form_id,version) VALUES ('b','s1','f1',2)""")
         self.assertEqual(self.publishable(), [])
 
 

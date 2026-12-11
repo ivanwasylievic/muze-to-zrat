@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.4, 2026-12-11 |
-| Autor | Claude (návrh, opravy 0.3 a 0.4); Dot (technická revize 0.2, IKu Studio) |
+| Verze | 0.5, 2026-12-11 |
+| Autor | Claude (návrh, opravy 0.3, 0.4 a 0.5); Dot (technická revize 0.2, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -227,9 +227,14 @@ WHERE a.workflow_state = 'vet_approved'
   )
   AND (SELECT COUNT(*) FROM assessment_text t WHERE t.assessment_id = a.assessment_id) = 2
   AND (
-    a.verdict = 'unknown'
+    -- Šedá se závažnou újmou téhož druhu a přesné formy (cesty) nemá platný verdikt.
+    (a.verdict = 'unknown'
+     AND NOT EXISTS (SELECT 1 FROM claim h
+                     WHERE h.finding = 'serious_harm' AND h.verified_by IS NOT NULL
+                       AND h.matched_species_id = a.species_id AND h.matched_form_id = a.form_id))
     OR (
-      EXISTS (SELECT 1 FROM v_direct_support d WHERE d.assessment_id = a.assessment_id)
+      a.verdict <> 'unknown'
+      AND EXISTS (SELECT 1 FROM v_direct_support d WHERE d.assessment_id = a.assessment_id)
       AND (a.verdict <> 'safe_conditional' OR (
         (SELECT COUNT(DISTINCT source_id) FROM v_direct_support d
          WHERE d.assessment_id = a.assessment_id AND d.evidence_group IS NOT NULL) >= 2
@@ -265,12 +270,27 @@ WHERE e.verdict IN ('unsafe','caution')
                   WHERE b.species_id = e.species_id AND b.form_id = e.form_id
                     AND b.version > e.version);
 
+-- Dosud platné varování: kandidát, který nebyl vydáním nahrazen novější verzí.
+CREATE VIEW v_live_warning AS
+SELECT w.* FROM v_candidate w
+WHERE w.verdict IN ('unsafe','caution')
+  AND NOT EXISTS (SELECT 1 FROM content_release_item i
+                  JOIN assessment b ON b.assessment_id = i.assessment_id
+                  WHERE b.species_id = w.species_id AND b.form_id = w.form_id
+                    AND b.version > w.version);
+
 -- 3) Výběr: nejvýše jeden záznam pro druh a formu.
+--    Novější šedá (`unknown`) nenahradí starší platné varování.
 CREATE VIEW v_publishable AS
 SELECT a.* FROM v_candidate a
 WHERE NOT EXISTS (SELECT 1 FROM v_candidate b
                   WHERE b.species_id = a.species_id AND b.form_id = a.form_id
-                    AND b.version > a.version)
+                    AND b.version > a.version
+                    AND NOT (b.verdict = 'unknown' AND a.verdict IN ('unsafe','caution')))
+  AND NOT (a.verdict = 'unknown'
+           AND EXISTS (SELECT 1 FROM v_live_warning w
+                       WHERE w.species_id = a.species_id AND w.form_id = a.form_id
+                         AND w.version < a.version))
   AND NOT EXISTS (SELECT 1 FROM content_release_item i
                   JOIN assessment b ON b.assessment_id = i.assessment_id
                   WHERE b.species_id = a.species_id AND b.form_id = a.form_id
@@ -292,6 +312,19 @@ WHERE EXISTS (SELECT 1 FROM assessment b JOIN review r ON r.assessment_id = b.as
               WHERE b.species_id = p.species_id AND b.form_id = p.form_id AND b.version > p.version
                 AND r.role = 'veterinary' AND r.decision = 'approve')
 UNION
+SELECT g.species_id, g.form_id, 'grey_does_not_replace_valid_warning'
+FROM v_eligible g
+WHERE g.verdict = 'unknown'
+  AND EXISTS (SELECT 1 FROM v_live_warning w
+              WHERE w.species_id = g.species_id AND w.form_id = g.form_id AND w.version < g.version)
+UNION
+SELECT g.species_id, g.form_id, 'grey_conflicts_with_verified_serious_harm'
+FROM assessment g
+WHERE g.verdict = 'unknown' AND g.workflow_state = 'vet_approved'
+  AND EXISTS (SELECT 1 FROM claim h
+              WHERE h.finding = 'serious_harm' AND h.verified_by IS NOT NULL
+                AND h.matched_species_id = g.species_id AND h.matched_form_id = g.form_id)
+UNION
 SELECT b.species_id, b.form_id, 'released_before_but_nothing_publishable'
 FROM content_release_item i JOIN assessment b ON b.assessment_id = i.assessment_id
 WHERE NOT EXISTS (SELECT 1 FROM v_publishable p
@@ -300,7 +333,7 @@ WHERE NOT EXISTS (SELECT 1 FROM v_publishable p
 
 Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z názvu nebo z příznaku u odkazu. Jiná část, úprava nebo cesta expozice musí být u posuzované formy pouze kontext, ne podpora verdiktu.
 
-**Zjištění (`finding`)** zadává člověk strukturovaně, nikdy se neodhaduje z textu. Ověřené `serious_harm` nebo `conditional_risk` pro stejný druh a přesnou formu (včetně cesty expozice) zablokuje zelenou, i když tvrzení není k hodnocení připojeno. Platí to i pro zdroj typu `other`, protože jde jen o zablokování. Na jiný druh ani jinou formu se újma ani riziko tímto pravidlem nepřenáší a samy nevytvářejí oranžový ani červený verdikt.
+**Zjištění (`finding`)** zadává člověk strukturovaně, nikdy se neodhaduje z textu. Ověřené `serious_harm` nebo `conditional_risk` pro stejný druh a přesnou formu (včetně cesty expozice) zablokuje zelenou, i když tvrzení není k hodnocení připojeno. Platí to i pro zdroj typu `other`, protože jde jen o zablokování. Na jiný druh ani jinou formu se újma ani riziko tímto pravidlem nepřenáší a samy nevytvářejí oranžový ani červený verdikt. Ověřená `serious_harm` téhož druhu a přesné formy (cesty) navíc zablokuje export šedé `unknown` (např. `insufficient`), i když tvrzení není připojeno; případ je ve `v_needs_attention` a rozhoduje o něm člověk. Běžná šedá bez takové újmy zůstává dostupná.
 
 **Identita zdrojů.** DOI se ukládá v kanonickém tvaru a je jedinečné. URL se pro porovnání zbavuje protokolu, `www.`, velikosti písmen a koncového lomítka. Porovnání je záměrně přísné a může výjimečně odmítnout dvě různé adresy lišící se jen velikostí písmen. `evidence_family` má kód z malých písmen, číslic, `_` a `-` a váže se na jeden primární pramen. Zdroj typu `other` nepodporuje žádný verdikt. Technická deduplikace **nenahrazuje posouzení nezávislosti**: dvě různé adresy téhož díla nebo dva soubory dat o týchž zvířatech musí odhalit kontrolor.
 
@@ -312,7 +345,9 @@ Identifikátory shody se přidělují po skutečné kontrole tvrzení, nikdy z n
 |---|---|
 | způsobilé červené nebo oranžové v1 + v2, která způsobilá není (koncept, chybí překlad nebo opora, `return`, `reject`, neplatná revize) | v1 zůstává |
 | způsobilé varování v1 + způsobilé varování v2 | jen v2 |
-| způsobilé varování v1 + způsobilá zelená nebo šedá v2, která je nejnovější | jen v2 |
+| způsobilé varování v1 + způsobilá zelená v2, která je nejnovější | jen v2 |
+| způsobilé červené nebo oranžové v1 + způsobilá šedá (`unknown`) v2 | v1 zůstává; případ je ve `v_needs_attention`; šedá nastoupí až po zaznamenaném stažení, zamítnutí či vypršení v1 |
+| šedá se zapsanou ověřenou závažnou újmou téhož druhu a přesné formy | nic; k lidské kontrole, verdikt se automaticky nevytváří |
 | v2 skutečně vydaná (`content_release_item`), potom zamítnutá, stažená nebo propadlá | nic; v1 se neobnovuje |
 | v2 způsobilá, ale nikdy nevydaná, potom vrácená nebo zamítnutá | v1 zůstává |
 | samo v1 stažené, zamítnuté nebo propadlé, bez způsobilé náhrady | nic; nikdy zelená |
@@ -352,7 +387,28 @@ Záměrně neřešeno v 0.3 (stav po 0.4 viz 2.2.2): ostatní nálezy E1, E2, E4
 
 **Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 45 testů prošlo, včetně průchodu všech kombinací verdiktů a stavů tří verzí (nejvýše jeden záznam, zelená jen z nejnovější verze). Android ani starší verze SQLite ověřeny nebyly. Stejné testy spuštěné proti schématu 0.3 (b00a13b) skončily 15 selháními a 7 chybami, včetně obou případů z T004 (novější verze bez anglického textu a novější verze s `return`, u červené i oranžové), oranžové + koncept a nepřipojeného podmíněného rizika; chyby jsou testy nové tabulky `content_release_item`.
 
-Stále otevřené: způsobilá `unknown` verze (i `not_researched` nebo bez důkazů, nálezy U1 a U2) může nahradit červené nebo oranžové varování; výjimka se netýká šedé s upozorněním na jiný druh; databázi lze přímo upravit (včetně `INSERT OR REPLACE` a odstranění triggerů); ostatní nálezy T003 trvají.
+Stav po 0.5 viz 2.2.3. Z 0.4 zbývá: výjimka se netýká šedé s upozorněním na jiný druh; databázi lze přímo upravit (včetně `INSERT OR REPLACE` a odstranění triggerů); ostatní nálezy T003 trvají.
+
+
+### 2.2.3 Změny 0.5 (T006): šedá nesmí potlačit platné varování
+
+| Případ (syntetický) | 0.4 | 0.5 |
+|---|---|---|
+| červené nebo oranžové v1 + schválená šedá v2 | varování zmizelo, `v_needs_attention` mlčel | v1 zůstává; `grey_does_not_replace_valid_warning` |
+| více šedých po sobě nebo šedá po novějším varování | šedá vyhrála | platí nejnovější varování |
+| v1 stažené, zamítnuté, vrácené nebo propadlé + šedá v2 | šedá v2 | šedá v2 (v1 se neobnovuje, zelená se nevrací) |
+| v2 skutečně vydaná (`content_release_item`) + šedá v3 | – | vydané v2 zůstává; dřívější v1 se neoživuje |
+| schválená šedá se zapsanou ověřenou `serious_harm` (bez dřívějšího varování) | exportovala se jako šedá | nic; `grey_conflicts_with_verified_serious_harm` |
+| totéž pro jiný druh, formu, cestu, neověřené, `conditional_risk` nebo `inconclusive` | šedá | šedá zůstává dostupná |
+| šedá, která neprošla výběrem | – | nelze zapsat do `content_release_item` |
+
+**Rozhodnutí.** Dvojice druh/forma má stále nejvýše jeden výstup. Šedá verze nenahradí varování, které je způsobilé a nebylo vydáním nahrazeno; k nahrazení je potřeba zaznamenané stažení, zamítnutí, vrácení nebo vypršení původní verze existujícím stavovým modelem (`workflow_state`, `review`, `review_due`), případně skutečné vydání jiného varování. Nové pravomoci se nezavádějí: řádek ve `v_needs_attention` je jen požadavek na dohledatelné odborné rozhodnutí. Červené v1 s vlastní ověřenou `serious_harm` téže dvojice blokuje šedou v2 dvakrát (výběr i újma). Šedá s ověřenou `serious_harm` nezíská automaticky žádný verdikt.
+
+**Chyba nalezená při psaní testů:** šedá s připojenou podporou obcházela druhou větev podmínky způsobilosti; větev se nyní na `unknown` nevztahuje.
+
+**Ověření 2026-12-11** (smyšlená data, Python 3.13, SQLite 3.53): všech 55 testů prošlo. Proti schématu 0.4 (5ef8689) skončila stejná sada 11 selháními, všechna v nových scénářích T006; ochrany 0.4 zůstaly beze změny. Android ani starší verze SQLite ověřeny nebyly.
+
+**Neuzavřeno:** atomický zápis vydání do `content_release_item` není implementován (požadavek trvá; bez něj se nahrazené varování může vrátit); zelená v2 může stále nahradit vydané či nevydané varování, jakmile splní podmínky způsobilosti; šedá s ověřeným `conditional_risk` se neblokuje (zadání se týká jen závažné újmy); šedé s upozorněním na jiný druh se nové pravidlo netýká; přímý zápis do databáze (včetně `INSERT OR REPLACE` a odstranění triggerů) nic nechrání; ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
 
 ### 2.3 Chování aplikace
 

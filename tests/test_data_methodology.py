@@ -418,9 +418,9 @@ class ExportGate(unittest.TestCase):
         self.assertNotIn("a", self.publishable())
 
     # ---- 0.4: zachování varování
-    def warning(self, verdict="unsafe"):
+    def warning(self, verdict="unsafe", finding=None):
         self.assessment(verdict=verdict)
-        self.support()
+        self.support(finding=finding)
         self.assertEqual(self.publishable(), ["a"])
 
     def scenario(self):
@@ -478,8 +478,7 @@ class ExportGate(unittest.TestCase):
                     self.assertEqual(self.publishable(), ["a"])
 
     def test_publishable_replacement_gives_exactly_one_record(self):
-        for old, new in (("unsafe", "unsafe"), ("unsafe", "caution"), ("caution", "unsafe"),
-                         ("unsafe", "unknown")):
+        for old, new in (("unsafe", "unsafe"), ("unsafe", "caution"), ("caution", "unsafe")):
             with self.subTest(old=old, new=new), self.scenario():
                 self.warning(old)
                 self.version("b", 2, verdict=new, state="vet_approved", approve=True)
@@ -577,9 +576,130 @@ class ExportGate(unittest.TestCase):
                     self.assertEqual(got, ["v3"], combo)
                 if eligible_warnings:
                     self.assertTrue(got, combo)
+                    self.assertNotEqual(combo[int(got[0][1]) - 1][0], "unknown", combo)
                     self.assertGreaterEqual(got[0], eligible_warnings[-1], combo)
                 for aid in got:
                     self.assertEqual(combo[int(aid[1]) - 1][1], "approved", combo)
+
+
+    # ---- T006: šedá nesmí potlačit platné varování ani zakrýt ověřenou závažnou újmu ----
+
+    def grey(self, aid="b", number=2, **kwargs):
+        self.version(aid, number, verdict="unknown", state="vet_approved", approve=True, **kwargs)
+
+    # Červená s ověřenou strukturovanou újmou sama blokuje šedou (viz dále); pro izolaci
+    # výběrového pravidla používají tyto testy červenou s neutrálním zjištěním.
+    WARNINGS = (("unsafe", "inconclusive"), ("caution", None))
+
+    def test_approved_grey_does_not_replace_valid_warning(self):
+        for verdict, finding in self.WARNINGS:
+            with self.subTest(verdict=verdict), self.scenario():
+                self.warning(verdict, finding)
+                self.grey()
+                self.assertEqual(self.publishable(), ["a"])
+                self.assertIn("grey_does_not_replace_valid_warning", self.attention())
+                self.assertIn("warning_kept_over_approved_newer", self.attention())
+
+    def test_grey_after_newer_warning_and_after_several_greys(self):
+        with self.scenario():
+            self.warning("unsafe", "inconclusive")
+            self.version("b", 2, verdict="caution", state="vet_approved", approve=True)
+            self.grey("c", 3)
+            self.grey("d", 4)
+            self.assertEqual(self.publishable(), ["b"])
+        with self.scenario():
+            self.warning("caution")
+            self.grey("b", 2)
+            self.grey("c", 3)
+            self.assertEqual(self.publishable(), ["a"])
+
+    def test_grey_may_follow_only_after_recorded_invalidation(self):
+        for verdict, finding in self.WARNINGS:
+            for how in ("withdrawn", "expired", "reject", "return"):
+                with self.subTest(verdict=verdict, how=how), self.scenario():
+                    self.warning(verdict, finding)
+                    self.grey()
+                    if how == "withdrawn":
+                        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' "
+                                        "WHERE assessment_id='a'")
+                    elif how == "expired":
+                        self.db.execute("UPDATE assessment SET review_due=date('now','-1 day') "
+                                        "WHERE assessment_id='a'")
+                    else:
+                        self.decide("a", how)
+                    self.assertEqual(self.publishable(), ["b"])  # nikdy původní varování ani zelená
+                    self.assertNotIn("grey_does_not_replace_valid_warning", self.attention())
+
+    def test_release_superseded_original_is_not_revived_by_grey(self):
+        self.warning("unsafe", "inconclusive")
+        self.version("b", 2, verdict="unsafe", state="vet_approved", approve=True)
+        self.release("b")
+        self.grey("c", 3)
+        self.assertEqual(self.publishable(), ["b"])  # vydané b zůstává, šedá ho nepřebije
+        self.db.execute("UPDATE assessment SET workflow_state='withdrawn' WHERE assessment_id='b'")
+        self.assertEqual(self.publishable(), ["c"])   # a nevzniká znovu
+
+    def test_grey_not_selected_cannot_be_recorded_as_release(self):
+        self.warning("unsafe", "inconclusive")
+        self.grey()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.release("b")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM content_release_item").fetchone()[0], 0)
+        self.release("a")
+        self.assertEqual(self.publishable(), ["a"])
+
+    def harm(self, **kwargs):
+        kwargs.setdefault("cid", "harm")
+        kwargs.setdefault("source", "harm-src")
+        kwargs.setdefault("group", None)
+        kwargs.setdefault("relation", None)
+        kwargs.setdefault("finding", "serious_harm")
+        self.support(**kwargs)
+
+    def test_grey_with_verified_serious_harm_is_not_exported_and_needs_review(self):
+        for relation in (None, "supports", "context"):
+            with self.subTest(relation=relation), self.scenario():
+                self.assessment(verdict="unknown")
+                self.assertEqual(self.publishable(), ["a"])  # běžná šedá zůstává dostupná
+                self.assertEqual(self.attention(), [])
+                self.harm(relation=relation)
+                self.assertEqual(self.publishable(), [])
+                self.assertIn("grey_conflicts_with_verified_serious_harm", self.attention())
+                self.assertEqual(self.db.execute("SELECT verdict FROM assessment").fetchone()[0],
+                                 "unknown")  # z újmy se verdikt automaticky nevytváří
+
+    def test_harm_for_other_species_form_route_or_unverified_does_not_block_grey(self):
+        for kwargs in ({"species": "s2"}, {"form": "f2"}, {"form": "f3"}, {"form": None},
+                       {"verified": None}, {"finding": "conditional_risk"},
+                       {"finding": "inconclusive"}):
+            with self.subTest(kwargs=kwargs), self.scenario():
+                self.assessment(verdict="unknown")
+                self.harm(**kwargs)
+                self.assertEqual(self.publishable(), ["a"])
+                self.assertEqual(self.attention(), [])
+
+    def test_red_with_verified_harm_blocks_newer_grey_and_flags_it(self):
+        self.warning("unsafe")  # vlastní tvrzení c1 je ověřená závažná újma téže dvojice
+        self.grey()
+        self.assertEqual(self.publishable(), ["a"])
+        self.assertIn("grey_conflicts_with_verified_serious_harm", self.attention())
+
+    def test_grey_with_harm_next_to_valid_warning_keeps_warning(self):
+        self.warning("unsafe", "inconclusive")
+        self.grey()
+        self.harm()
+        self.assertEqual(self.publishable(), ["a"])
+        self.assertIn("grey_conflicts_with_verified_serious_harm", self.attention())
+
+    def test_grey_for_other_species_is_independent_of_warning(self):
+        self.warning("unsafe", "inconclusive")
+        self.db.execute("""INSERT INTO assessment
+            (assessment_id,species_id,form_id,verdict,unknown_reason,workflow_state,review_due)
+            VALUES ('x','s2','f1','unknown','insufficient','vet_approved',?)""", (self.tomorrow,))
+        self.db.execute("INSERT INTO assessment_text VALUES ('x','cs','T','P'),('x','en','T','C')")
+        self.db.execute("INSERT INTO review VALUES ('rx','x','veterinary','Synthetic reviewer',"
+                        "'Test only','approve',?,NULL)", (self.today,))
+        self.assertEqual(self.publishable(), ["a", "x"])  # jeden záznam na dvojici druh/forma
 
 
 if __name__ == "__main__":

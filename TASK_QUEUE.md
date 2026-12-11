@@ -28,7 +28,11 @@ REVIEW. [Výstup T004](https://github.com/ivanwasylievic/muze-to-zrat/commit/b00
 Akceptace: přidej cílené regresní testy s fiktivními daty; uveď, které scénáře chybně procházejí na 0.2 a jak dopadnou po změně. Spusť celou sadu `python3 tests/test_data_methodology.py` a uveď skutečný výsledek, commit a zbývající mezery. Pokud testy nespustíš, uváděj pouze připravené. Nezpracovávej znovu T003, neměň main ani frontu, žádné placené služby, skutečné údaje o krmení, veterinární schválení, produkční export ani Android.
 
 ## T005 — Zachování platných varování a podmíněné riziko
-READY. Základ: `claude-task-003` @ `b00a13b2523d41a2e6be4b48db75f311bbdf7be2`. Výstup do nové větve `claude-task-004` založené přesně z tohoto commitu. Pokud už výstup na cílové větvi existuje, práci neduplikuj. Navazuj na revizi 0.3 a na dva reprodukované případy uvedené u T004. Změň jen `docs/DATA_METHODOLOGY.md` a `tests/test_data_methodology.py`. Žádný produkční export.
+REVIEW. [Výstup T005](https://github.com/ivanwasylievic/muze-to-zrat/commit/5ef8689b62e08f2ac069fe0b08964ed023160f90) ve větvi `claude-task-004`: proti `b00a13b` jeden commit mění jen metodiku (0.4) a testy. Dot nezávisle zopakoval **45/45** (Python 3.12.16 / SQLite 3.53.1, syntetická data); stejná sada na schématu 0.3 vykázala 15 selhání a 7 chyb, včetně regresí varování a podmíněného rizika. Část chyb souvisí s nepřítomností nové historie vydání ve 0.3, nejde o sedm samostatně potvrzených poruch.
+
+**Přetrvávající blok exportu:** Dot v obou syntetických případech (původní platné červené i oranžové varování) potvrdil, že nová schválená šedá verze s odůvodněním `insufficient` potlačí varování i při evidované ověřené závažné újmě stejného druhu a formy. `v_needs_attention` přitom nevrátí žádné upozornění. Bez atomického zápisu historie vydání navíc nelze zaručit bezpečné chování mezi verzemi v produkci. Žádné veterinární schválení ani produkční export.
+
+**Původní zadání T005 (znovu nespouštět):** Základ: `claude-task-003` @ `b00a13b2523d41a2e6be4b48db75f311bbdf7be2`. Výstup do nové větve `claude-task-004` založené přesně z tohoto commitu. Pokud už výstup na cílové větvi existuje, práci neduplikuj. Navazuj na revizi 0.3 a na dva reprodukované případy uvedené u T004. Změň jen `docs/DATA_METHODOLOGY.md` a `tests/test_data_methodology.py`. Žádný produkční export.
 
 **Pokračování po limitu:** Použij stejný chat Claude. Nejdřív ověř cílovou větev a poslední uložený stav proti přesnému základu, potom navazuj jen na chybějící práci. Kontrola 11. prosince v 10:04 českého času nenašla cílovou větev; pokud mezitím vznikla, nepřepisuj její výstup. Poznámky ze stejného chatu použij, ale netvrď, že jsou na GitHubu, dokud je tam neověříš.
 
@@ -39,4 +43,4 @@ READY. Základ: `claude-task-003` @ `b00a13b2523d41a2e6be4b48db75f311bbdf7be2`. 
 Spusť `python3 tests/test_data_methodology.py`; uveď skutečný výsledek, commit a neuzavřené mezery. Nezpracovávej znovu T004, neměň main/frontu ani zprávu T003, žádné placené služby, skutečné údaje o krmení, veterinární schválení, produkční export ani Android.
 
 ## Další etapa
-Dot ověří T005 proti přesnému základu, včetně regresí varování a hranice podmíněného rizika. Další nálezy T003 zůstávají v evidenci. Malý veterinární pilot až po uzavření blokujících nálezů a odborné kontrole; žádný verdikt k publikaci bez ní.
+Další dávka k přípravě: šedý stav nesmí bez doloženého rozhodnutí přepsat stále platné varování; ověřená újma nesmí skončit jako pouhé „nedostatek důkazů“. Přidat rozhodnutí k vědomému stažení a testy, ověřit transakční požadavek na historii vydání. Další nálezy T003 zůstávají v evidenci. Malý veterinární pilot až po uzavření blokujících nálezů a odborné kontrole; žádný verdikt k publikaci bez ní.

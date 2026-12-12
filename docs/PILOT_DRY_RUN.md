@@ -3,127 +3,97 @@
 | | |
 |---|---|
 | Stav | **NÁVRH – FIKTIVNÍ CVIČENÍ**; nic zde není ověřený údaj ani verdikt |
-| Verze | 0.1, 2026-12-12 |
-| Autor | Claude (T011) |
-| Příloha k | `docs/PILOT_PROTOCOL.md` (`claude-task-009` @ `5e5f311`); metodika `docs/DATA_METHODOLOGY.md` 0.8 se nemění |
+| Verze | 0.2, 2026-12-12 (T013: stejné tři případy znovu podle šablony 0.2; verze 0.1 byla T011) |
+| Autor | Claude (T011, T013) |
+| Příloha k | `docs/PILOT_PROTOCOL.md` verze 0.2 (stavy, šablona, podmínky předání a-h, eskalace); metodika `docs/DATA_METHODOLOGY.md` 0.9 (`claude-task-011` @ `fce2373`) se nemění |
 
 ## 0. Co tento dokument je a není
 
-Je to **ruční průchod** šablonou z protokolu (kap. 4) na třech vymyšlených případech, aby se ukázalo, kde se postup zadrhává. Není to pilot, není to revize metodiky a nezměnil se SQL, test, `main` ani fronta.
+Je to **ruční průchod** šablonou 0.2 z protokolu (kap. 3 a 4) na třech vymyšlených případech. Není to pilot, není to revize metodiky a nezměnil se SQL, test, `main` ani fronta.
 
-Všechno níže je **fiktivní**: ID `PF-xx` a `SP-x` jsou zástupná, zdroje `F-1` až `F-6` neexistují, role `P1` (připravující), `K1` (kontrolor zdroje) a `R1` (recenzent) jsou vymyšlené figury, ne lidé. **Žádný skutečný recenzent nic neověřil, nikdo nebyl osloven.** Nepoužil jsem skutečné názvy, URL, citace ani hodnoty dávek; obsah tvrzení je záměrně nahrazen značkou `«tvrzení zástupně»`. Žádný případ nekončí verdiktem ani simulovaným schválením.
+Všechno níže je **fiktivní**: ID `PF-xx` a `SP-x` jsou zástupná, zdroje `F-1` až `F-6` neexistují, role `P1` (připravující), `K1` (kontrolor zdroje) a `R1` (recenzent) jsou vymyšlené figury, ne lidé. **Žádný skutečný recenzent nic neověřil, nikdo nebyl osloven.** Nepoužil jsem skutečné názvy, URL, citace ani dávky; obsah tvrzení je nahrazen značkou `«tvrzení zástupně»`. Fiktivní zdroje mají adresu jen ve tvaru `https://example.invalid/F-n`. **Žádný případ nekončí verdiktem ani simulovaným schválením**; pole G a H zůstávají u všech případů prázdná.
 
-Fiktivní zdroje mají typ a rozsah přístupu, aby šlo zkoušet pravidla, a adresu jen ve tvaru `https://example.invalid/F-n` (rezervovaná neexistující doména).
+Slovník se definuje jen v protokolu 0.2 (stavy práce, „bez verdiktu“, neověřená stopa, skutečný rozpor). Zde se nepřevádí na jiná slova.
 
 ## 1. Tři případy
 
-### Případ 1 – `PF-01` × `SP-A`: kompletní příprava, lze předat
+### Případ 1: `PF-01` × `SP-A`, předáno recenzentovi bez verdiktu
 
-| Pole šablony | Fiktivní vyplnění |
+| Pole šablony 0.2 | Fiktivní vyplnění |
 |---|---|
-| Podklady (A) | `F-1` (typ: veterinární reference, plný text, přístup 2026-12-12, místo ve zdroji: «kapitola zástupně»); `F-2` (typ: recenzovaný, plný text, přístup 2026-12-12) |
-| Tvrzení (B) | `F-1`: «tvrzení zástupně» (typ zjištění: podmíněné riziko, přehled); `F-2`: «tvrzení zástupně» (typ zjištění: podmíněné riziko, experiment) |
-| Přiřazení (C) | druh ve zdroji = `SP-A`: ano; přesný taxon, část, úprava a cesta odpovídají `PF-01`: ano; dávka a expozice: «uvedeno ve zdroji, nic nedopsáno» |
-| Nezávislost (D) | `F-1` a `F-2` mají **různé** primární prameny a rodiny (`FAM-1`, `FAM-2`); sdílená data: ne |
-| Rozpory, mezery (E) | žádný rozpor; mezera: ne |
-| Kontrola zdroje (F) | `K1` (jiná osoba než `P1`): zdroje existují a tvrzení odpovídají: ano |
-| Revize (G) | **nevyplněno**, čeká na `R1` |
-| Navrhovaný stav (H) | neurčeno |
+| I. Stav práce | `zdroje_zkontrolovány` → po ověření a-h `předáno_recenzentovi`; vlastník dalšího kroku `R1` |
+| A. Zdroje | `F-1` (vet_reference, `full_text`, přístup 2026-12-12, použití: podpora); `F-2` (peer_reviewed, `full_text`, přístup 2026-12-12, použití: podpora); místo uložení plného textu zapsáno mimo repozitář |
+| B. Tvrzení | `F-1`: «tvrzení zástupně» (conditional_risk, review); `F-2`: «tvrzení zástupně» (conditional_risk, experimental); místo ve zdroji zapsáno |
+| C. Přiřazení | druh ve zdroji = `SP-A`: ano; taxon, část, úprava, cesta odpovídají `PF-01`: ano; dávka a expozice: «uvedeno ve zdroji, nic nedopsáno» |
+| D. Nezávislost | různé primární prameny, rodiny `FAM-1`, `FAM-2`; sdílená data: ne |
+| E. Rozpory a mezery | skutečný rozpor: žádný; mezery: žádné; neověřené stopy: žádné |
+| F. Kontrola zdroje | `K1` (jiná osoba než `P1`): zdroje existují a tvrzení odpovídají: ano |
+| G. Revize | **prázdné** |
+| H. Výsledek | **prázdné** (= bez verdiktu; nevyplněno ani „bez verdiktu“) |
+| J. Pracovní poznámka | uložena odděleně, mimo záznam |
 
-- **Kontrolní krok:** `K1` ověřil existenci a obsah `F-1` a `F-2` (fiktivně), úplnost polí A–F a různost rodin.
-- **Stav záznamu:** zdroje zkontrolovány (`source_checked`), čeká na revizi.
-- **Důvod:** podmínky přípravy splněny; odborné posouzení dosud neproběhlo.
-- **Další vlastník:** `R1` (veterinární recenzent).
-- **Lze předat:** **ano.** Předává se jako „podklady ke zkontrolované věci, bez návrhu verdiktu“.
+- **Výsledek:** lze předat, stav `předáno_recenzentovi`, role a další krok: recenzent `R1` rozhodne a vyplní G a H.
+- **Podmínka, která rozhodla:** splněno a-h protokolu. Konkrétně **g)** G a H jsou prázdná (připravenost šla ověřit bez pole vyhrazeného recenzentovi), **b)** obě podpory mají `full_text` a ověření kontrolorem, **c)** F vyplnila jiná osoba než autor.
+- V SQL by odpovídalo: `source_checked` s `review` rolí `source_check`, `verdict='unknown'`, `unknown_reason='not_researched'` (výchozí). Tento stav podle metodiky 0.9 nelze schválit ani vydat; zelená či jiný výsledek může vzniknout jen rozhodnutím recenzenta.
 
-### Případ 2 – `PF-01` × `SP-B`: stejná forma, jiný druh, závěr se nepřenáší
+### Případ 2: `PF-01` × `SP-B`, zůstává v konceptu, bez přenosu mezi druhy
 
-| Pole šablony | Fiktivní vyplnění |
+| Pole šablony 0.2 | Fiktivní vyplnění |
 |---|---|
-| Podklady (A) | k dispozici jen `F-1` a `F-2` z případu 1; ty se týkají `SP-A`, pro `SP-B` žádný druhově specifický zdroj není |
-| Tvrzení (B) | nevyplněno; tvrzení z případu 1 se **nekopíruje** |
-| Přiřazení (C) | druh ve zdroji = `SP-B`: **ne**; rozdíl: «zdroje popisují `SP-A`» |
-| Nezávislost (D) | netýká se (není co posuzovat) |
-| Rozpory, mezery (E) | mezera: ano, chybí druhově specifický zdroj pro `SP-B` |
-| Kontrola zdroje (F) | nelze, není co kontrolovat |
-| Revize (G) | nevyplněno |
-| Navrhovaný stav (H) | neurčeno |
+| I. Stav práce | `koncept`; vlastník dalšího kroku `P1` (dohledat zdroje pro `SP-B` a zapsat, co bylo hledáno) |
+| A. Zdroje | pro `SP-B` žádný zdroj; `F-1` a `F-2` se týkají `SP-A` a **nepřebírají se** |
+| B. Tvrzení | nevyplněno; tvrzení z případu 1 se nekopíruje |
+| C. Přiřazení | druh ve zdroji = `SP-B`: **ne**; rozdíl: «zdroje popisují `SP-A`» |
+| D. Nezávislost | netýká se |
+| E. Rozpory a mezery | mezera `chybí zdroj pro druh` (`evidence_gap`, nevyřešena); popis hledání zatím nezapsán |
+| F. Kontrola zdroje | neproběhla, není co kontrolovat; stav `ke_kontrole_zdroje` se nenastavuje |
+| G, H | **prázdné** |
 
-- **Kontrolní krok:** kontrola přesnosti přiřazení (pole C) vyřadila `F-1` a `F-2` jako podporu pro `SP-B`. Na hodnocení `SP-B` nemají žádný vliv, ani jako „kontext“, který by tvrzení nahradil.
-- **Stav záznamu:** koncept (`draft`).
-- **Důvod:** chybí zdroje pro tento druh; analogie z `SP-A` je podle metodiky nepřípustná.
-- **Další vlastník:** `P1` (dohledat zdroje pro `SP-B` a doložit, co bylo hledáno).
-- **Lze předat:** **ne.** Záznam zůstává bez verdiktu. Recenzent smí později sám rozhodnout, že důkazy jsou nedostatečné (šedá `insufficient`), ale jen nad zdokumentovaným hledáním; samotná absence zdrojů není verdikt a rozhodně není „bezpečné“.
+- **Výsledek:** zůstává ve stavu `koncept`, nepředává se. Není to `vráceno_k_doplnění`, protože žádná kontrola ještě nebyla. Role a další krok: `P1` dohledává zdroje pro `SP-B`.
+- **Podmínka, která rozhodla:** nesplněno **a)** (A–E nejsou vyplněna) a **d)** (`F-1` a `F-2` pro jiný druh nelze použít jako podporu). Závěr se nepřenáší mezi druhy ani jako „kontext“, který by tvrzení nahradil.
+- Absence zdrojů **není verdikt**: šedá `insufficient` se nezapisuje automaticky. Smí ji vyslovit až recenzent nad zdokumentovaným hledáním, které zatím neexistuje. Bez verdiktu ≠ bezpečné.
 
-### Případ 3 – `PF-08` × `SP-A`: rozpor s nedostupným podkladem, vrátit k doplnění
+### Případ 3: `PF-08` × `SP-A`, vráceno k doplnění
 
-| Pole šablony | Fiktivní vyplnění |
+| Pole šablony 0.2 | Fiktivní vyplnění |
 |---|---|
-| Podklady (A) | `F-4` (typ: veterinární reference, plný text); `F-5` (typ: recenzovaný, **jen abstrakt**); `F-6` (typ: databáze, **nedostupný**, bez ověření) |
-| Tvrzení (B) | `F-4`: «tvrzení zástupně» (typ zjištění: vhodné); `F-5`: «tvrzení zástupně» (typ zjištění: podmíněné riziko, zdánlivě v rozporu s `F-4`) |
-| Přiřazení (C) | `F-4`: ano; `F-5`: **částečně**, z abstraktu nelze určit část a cestu |
-| Nezávislost (D) | `F-4` a `F-5`: nelze určit (bez plného textu) |
-| Rozpory, mezery (E) | rozpor `F-4` × `F-5`; chybí plný text `F-5` a `F-6` |
-| Kontrola zdroje (F) | `K1`: `F-4` ověřen; `F-5` pouze abstrakt, **nelze potvrdit**; `F-6` neověřeno |
-| Revize (G) | nevyplněno |
-| Navrhovaný stav (H) | neurčeno |
+| I. Stav práce | `vráceno_k_doplnění` (interní vrácení kontrolorem `K1`; **není veterinární `return`**, žádný záznam `review`); důvod: kód `jen abstrakt` + «nezapsány pokusy o plný text»; vlastník dalšího kroku `P1` |
+| A. Zdroje | `F-4` (vet_reference, `full_text`, použití: podpora); `F-5` (peer_reviewed, `abstract`, použití: **neověřená stopa**, kód `jen abstrakt`); `F-6` (official_database, `unavailable`, použití: **neověřená stopa**, kód `nedostupný`) |
+| B. Tvrzení | `F-4`: «tvrzení zástupně» (suitable); `F-5`: stopa «tvrzení zástupně» z abstraktu (conditional_risk), **není** zapsána jako `supports`; u `F-6` tvrzení bez ověření |
+| C. Přiřazení | `F-4`: ano; `F-5`: částečně, z abstraktu nelze určit část a cestu |
+| D. Nezávislost | `F-4` / `F-5`: nelze určit, důvod: chybí plný text |
+| E. Rozpory a mezery | skutečný rozpor: **žádný** (druhá strana není ověřená plným textem); mezery: `jen neověřená stopa` (`F-5`), `zdroj nedostupný` (`F-6`); pokusy o plný text: **nezapsány** |
+| F. Kontrola zdroje | `K1`: `F-4` ověřen; `F-5` a `F-6` nelze potvrdit |
+| G, H | **prázdné** |
 
-- **Kontrolní krok:** `K1` ověřil jen `F-4`. Abstrakt (`F-5`) a nedostupný zdroj (`F-6`) nemohou sloužit jako podpora ani vyvrátit rozpor.
-- **Stav záznamu:** vráceno k doplnění (`koncept`, s poznámkou o vrácení; nejde o `return` recenzenta, ten se nekonal).
-- **Důvod:** rozpor nelze posoudit bez plného textu `F-5`.
-- **Další vlastník:** `P1` (obstarat plný text legálně a bez placené služby; nelze-li, označit `F-5` a `F-6` jako „neověřeno“ a doplnit pole E).
-- **Lze předat:** **ne**, dokud `K1` neprovede novou kontrolu. Předat recenzentovi lze i rozpor, ale jen s vyplněnými poli C–F a jasným označením „neověřeno“ u nedostupných podkladů.
+- **Výsledek:** vráceno k doplnění, stav `vráceno_k_doplnění`. Role a další krok: `P1` zapíše pokusy o plný text `F-5` a `F-6` bezplatnou cestou a doplní C a D; pak znovu kontrola `K1`.
+- **Podmínka, která rozhodla:** nesplněno **a)** a **f)**: pole E nemá zapsané pokusy o plný text a důvod nepoužitelnosti `F-5`, `F-6` není plně dohledatelný. Zároveň je splněno pravidlo **b)**: abstrakt a nedostupný zdroj nejsou podpora.
+- **Jak se eskaluje příště:** (1) `P1` zapíše pokusy. (2) Když se plný text `F-5` obstará a `K1` ho ověří, vznikne **skutečný rozpor** `F-4` × `F-5` a po zdokumentované kontrole se předá jako „rozpor ke zhodnocení“, G a H opět prázdná; šedou `rozpor` zapisuje jen recenzent. (3) Když plný text po zapsaných pokusech získat nelze, lze záznam předat s mezerou `jen neověřená stopa`; `F-5` se nikdy nevydává za podporu ani za druhou stranu rozporu a o dostatečnosti mezery rozhoduje recenzent.
 
-## 2. Co se při průchodu ukázalo nejasné
+## 2. Nejasnosti z verze 0.1 a jejich řešení
 
-Šablona z `docs/PILOT_PROTOCOL.md` (kap. 4) míchá tři různé věci. Dva z níže popsaných problémů jsou přímo vidět na případech 1 a 3; ostatní plynou ze čtení šablony vedle schématu.
-
-| # | Nejasnost | Kde se projevila | Důsledek |
-|---|---|---|---|
-| N1 | Pole **H** „Navrhovaný stav (jen pokud jsou splněny A–G)“ závisí na poli **G**, které vyplní až recenzent. Připravující tedy nikdy nesmí nic navrhnout. | případ 1 | pole H je v praxi vždy „neurčeno“, nebo se vyplní předčasně |
-| N2 | Slovo „neurčeno“ znamená v šabloně „nikdo zatím nic nenavrhl“, ale šedá (`unknown`) je **rozhodnutí recenzenta** o nedostatku či rozporu důkazů. Tyto dvě věci se zaměňují. | případy 2, 3 | „neurčeno“ by se mohlo vydávat za šedou verdikt |
-| N3 | Pole „Stav“ v záhlaví (`draft`, `source_checked`, `vet_review`, `decided`) neodpovídá schématu, kde je `workflow_state` ∈ `draft`, `source_checked`, `vet_approved`, `rejected`, `withdrawn` a vrácení je **rozhodnutí revize** (`return`), ne stav. | případ 3 | „vráceno k doplnění“ nemá oficiální místo; zaměňuje se s `return` |
-| N4 | Chybí oddělená **pracovní poznámka** (úvahy, nejistoty připravujícího), takže se píše do polí, která vypadají jako závěr. | všechny | poznámka se může omylem stát součástí záznamu |
-| N5 | Ve schématu je výchozí hodnota `verdict = 'unknown'` s `unknown_reason = 'not_researched'`. Kdyby takový záznam někdo omylem schválil, stal by se z něj vydatelný šedý záznam „neposouzeno“ (nález T003 U1 zůstává otevřený). | případ 2 | „neurčeno“ nesmí být nikdy schváleno |
-| N6 | Pole B vyžaduje „vlastními slovy“, ale není řečeno, co dělat, když se tvrzení z abstraktu nedá ověřit. | případ 3 | kontrola zdroje nemá pravidlo pro abstrakt |
-
-### Návrh jednoznačných stavů
-
-Oddělit **tři osy**, které se v šabloně slévají:
-
-| Osa | Hodnoty | Kdo mění | Poznámka |
-|---|---|---|---|
-| 1. Postup záznamu | `koncept` → `zdroje_zkontrolovány` → `předáno_recenzentovi` → `rozhodnuto_recenzentem` (+ `vráceno_k_doplnění` jako vedlejší smyčka) | připravující, kontrolor, koordinátor | `koncept` a `zdroje_zkontrolovány` odpovídají `draft` a `source_checked`; zbytek je zatím mimo schéma a řeší se záznamem revize |
-| 2. Výsledek posouzení | `bez_verdiktu` (výchozí) \| `šedá: nedostatek důkazů` \| `šedá: rozpor` \| `zelená` \| `oranžová` \| `červená` | **pouze recenzent** | `bez_verdiktu` = nikdo nerozhodl; šedá je již rozhodnutí; `bez_verdiktu` se **nikdy neschvaluje ani neexportuje** |
-| 3. Pracovní poznámka | volný text | připravující, kontrolor | nikdy se nepublikuje a nenahrazuje pole A–F |
-
-Pravidla:
-1. Pole H šablony se nahradí osou 2. Připravující ji vyplňuje jen jako `bez_verdiktu`; jiný údaj smí zapsat pouze recenzent.
-2. „Neurčeno“ se přestane používat jako stav verdiktu; používá se `bez_verdiktu`.
-3. `vráceno_k_doplnění` je stav postupu před předáním (rozhodnutí kontrolora nebo koordinátora). `return` je výlučně rozhodnutí recenzenta v poli G.
-4. Šedou (`nedostatek důkazů`, `rozpor`) smí zapsat jen recenzent a jen nad zdokumentovaným hledáním; `neposouzeno` není povolený výsledek revize.
-
-### Pravidla předání recenzentovi
-
-Záznam lze předat, **jen pokud platí všechno**: (1) pole A–F jsou vyplněna a žádné nechybí; (2) kontrolu zdroje provedla jiná osoba než autor; (3) každé podpůrné tvrzení má plný text, nebo je výslovně označeno „neověřeno“ a neslouží jako podpora; (4) přiřazení druhu, části, úpravy a cesty je u každého tvrzení vyhodnoceno (ano/ne/částečně) a nepřenáší se mezi druhy ani formami; (5) nezávislost a rodiny důkazů jsou posouzeny nebo označeny „nelze určit“ s důvodem; (6) rozpory a mezery jsou zapsány; (7) osa 2 je `bez_verdiktu`; (8) pracovní poznámky jsou odděleny.
-
-| Případ | Splněno | Předat? |
+| # | Nejasnost (T011) | Řešení v protokolu 0.2 |
 |---|---|---|
-| 1 | podmínky 1–8 | ano |
-| 2 | nesplněno 1, 3, 4 (chybí zdroje pro druh) | ne, vlastník `P1` |
-| 3 | nesplněno 1, 3 (abstrakt a nedostupný zdroj jako podpora); rozpor je zapsán | ne, dokud `K1` nezkontroluje doplněné podklady |
+| N1 | H závisela na G, vyplňovala ji připravující | G a H jsou vyhrazena recenzentovi a při předání **prázdná**; připravenost se ověřuje bez nich (podmínka g) |
+| N2 | „neurčeno“ se zaměňovalo se šedou | „bez verdiktu“ = prázdné H = interní `unknown`/`not_researched`; šedá `insufficient`/`conflicting` je jen výslovné posouzení recenzenta |
+| N3 | stavy šablony neodpovídaly `workflow_state` | tabulka stavů práce s mapováním: `koncept`↔`draft`, `zdroje_zkontrolovány`↔`source_checked`, ostatní procesní; vrácení k doplnění je interní, `return` pouze veterinární |
+| N4 | chyběla pracovní poznámka | pole J mimo záznam, nevkládat do A–F |
+| N5 | schválení výchozí `not_researched` | technicky uzavřeno v metodice 0.9 (T012, CHECK a trigger, 87 syntetických testů); protokol navíc vyžaduje prázdné H |
+| N6 | abstrakt nebo nedostupný zdroj | „neověřená stopa“ s kódem důvodu a mezerou v E; nikdy `supports` ani strana rozporu |
+
+Starší pojmy z verze 0.1 (`bez_verdiktu` s podtržítkem, „neurčeno“, tři „osy“, osm podmínek číslovaných 1 až 8) jsou nahrazeny jednotným slovníkem a podmínkami a-h v protokolu 0.2.
 
 ## 3. Co musí obsahovat neveřejný balíček pro skutečného recenzenta
 
 Balíček se připraví **mimo tento veřejný repozitář** a nikdo se jím zatím neosloví. Obsahuje:
 
 1. průvodní list: účel, rozsah, verze protokolu a metodiky (identifikátor commitu), co se od recenzenta očekává a že nic z toho se nepublikuje;
-2. tabulku případů se zástupnými ID, skutečnými položkami (jen v neveřejné části) a stavem na osách 1–2;
-3. pro každý případ vyplněnou šablonu A–F, záznam kontroly zdroje a oddělenou pracovní poznámku;
+2. tabulku případů se zástupnými ID, skutečnými položkami (jen v neveřejné části) a stavem práce;
+3. pro každý případ šablonu A–F s **prázdnými G a H**, záznam kontroly zdroje a odděleně pracovní poznámku;
 4. kopie nebo odkazy na zdroje s datem přístupu, rozsahem přístupu a místem uložení plného textu, s ohledem na licence;
 5. přehled rodin důkazů a nezávislosti;
-6. seznam rozporů, mezer a otázek, na které je třeba odborné rozhodnutí;
-7. přehled pravidel metodiky relevantních pro recenzi (verdikty, podmínky pro zelenou, přehodnocení varování) a seznam otevřených bodů T003, které se případu týkají;
+6. seznam rozporů, mezer, neověřených stop a otázek, na které je třeba odborné rozhodnutí;
+7. přehled pravidel metodiky relevantních pro recenzi a seznam otevřených bodů T003, které se případu týkají (U1 je uzavřeno v 0.9, U3 a U4 zůstávají);
 8. formulář rozhodnutí: `approve` / `return` / `reject`, poznámka, kvalifikace a datum, navrhovaná platnost revize;
 9. prohlášení o střetu zájmů a o tom, kdo záznam připravil a kdo zdroje zkontroloval;
 10. výslovné upozornění, že recenzent rozhoduje o odborném obsahu a že se pilot týká postupu, ne doporučení pro chovatele.
@@ -134,18 +104,18 @@ Nesmí obsahovat tokeny, osobní údaje bez souhlasu ani výstupy AI vydávané 
 
 | Metrika z protokolu | Co ruční průchod ukázal | Stav |
 |---|---|---|
-| M1 dohledatelnost 100 % | šablona se dá zkontrolovat na úplnost polí (případ 1 prošel, případ 3 ne); **existenci zdrojů nelze ověřit**, protože jsou fiktivní | formální zkouška úplnosti, nic neměřeno |
-| M2 omylem exportovaný záznam 0 | export se neprovádí; průchod nic neexportuje | netestovatelné bez exportu |
-| M3 neověřený zdroj jako podpora 0 | pravidlo „abstrakt a nedostupný zdroj nejsou podpora“ se dalo použít na případ 3 | zkouška pravidla, ne měření |
-| M4 záznam neshod | případ 3 vytvořil jeden záznam o rozporu a vrácení | zkouška formátu, nikoli četnosti |
-| M5 pole D a E vyplněna | vyplnění je možné; hodnota „nelze určit“ je potřeba povolit | zkouška |
-| M6 verdikt jen po kontrole a recenzi | pravidla předání (kap. 2) to vynucují organizačně; **databáze to neověřovala** | zkouška postupu |
-| M7 lhůta do rozhodnutí | neměřeno | **neměřeno do skutečného pilotu** |
-| M8 pracnost na hodnocení | neměřeno; fiktivní průchod pracnost skutečné práce neodráží | **neměřeno do skutečného pilotu** |
-| M9 podíl šedých | tři případy nemají statistický význam | **neměřeno do skutečného pilotu** |
+| M1 dohledatelnost 100 % | úplnost polí lze zkontrolovat (případ 1 prošel, případ 3 ne a případ 2 je koncept); **existenci zdrojů nelze ověřit**, protože jsou fiktivní | formální zkouška úplnosti, nic neměřeno |
+| M2 omylem exportovaný záznam 0 | export se neprovádí | **neměřeno**, netestovatelné bez exportu |
+| M3 neověřený zdroj jako podpora 0 | pravidlo „neověřená stopa není podpora“ se použilo na případ 3 | zkouška pravidla, ne měření |
+| M4 záznam neshod | případ 3 vytvořil jeden záznam o vrácení a mezerách | zkouška formátu, nikoli četnosti |
+| M5 pole D a E vyplněna | vyplnění možné; „nelze určit“ musí být povolené s důvodem | zkouška |
+| M6 výsledek posouzení (H) jen po kontrole a recenzi | ve všech třech případech je H prázdné; databáze tuto organizační podmínku neověřovala | zkouška postupu |
+| M7 lhůta do rozhodnutí | bez verdiktu ve lhůtě nelze změřit | **neměřeno do skutečného pilotu** |
+| M8 pracnost na hodnocení | fiktivní průchod pracnost skutečné práce neodráží | **neměřeno do skutečného pilotu** |
+| M9 podíl šedých | tři případy nemají statistický význam, šedou nikdo nezapsal | **neměřeno do skutečného pilotu** |
 
-Rovněž zůstává neověřeno, zda skutečný recenzent šablonu pochopí a použije, kolik času mu zabere a zda navržené osy stavů vyhovují jeho práci.
+Export, pracnost, lhůty a podíl šedých tedy zůstávají neměřené. Hranice M1–M9 se oproti protokolu 0.2 nemění. Rovněž zůstává neověřeno, zda skutečný recenzent šablonu pochopí a použije.
 
 ## 5. Provedené kontroly tohoto dokumentu
 
-Dokument byl napsán, ne spuštěn; pilot neproběhl a nikdo nebyl osloven. Provedl jsem tyto kontroly: (1) mění se jediný soubor `docs/PILOT_DRY_RUN.md`; (2) v dokumentu není skutečný název položky, URL jiná než rezervovaná `example.invalid`, citace ani dávka; (3) tabulky mají shodný počet sloupců; (4) hodnoty stavů `draft`, `source_checked`, `vet_approved`, `rejected`, `withdrawn` a výchozí `unknown`/`not_researched` jsem porovnal se schématem v `docs/DATA_METHODOLOGY.md` 0.8; (5) žádný případ nekončí verdiktem ani simulovaným schválením.
+Dokument byl napsán, ne spuštěn; pilot neproběhl a nikdo nebyl osloven. Kontroly verze 0.2: (1) mění se jen `docs/PILOT_PROTOCOL.md` a `docs/PILOT_DRY_RUN.md`; (2) v dokumentu není skutečný název položky, URL jiná než rezervovaná `example.invalid`, citace ani dávka; (3) tabulky mají shodný počet sloupců; (4) hodnoty stavů, rolí a výchozí `unknown`/`not_researched` jsem porovnal se schématem v `docs/DATA_METHODOLOGY.md` 0.9; (5) žádný případ nekončí verdiktem ani simulovaným schválením a ve všech jsou G a H prázdná; (6) vyhledal jsem staré rozporné termíny („neurčeno“, `bez_verdiktu`, odkazy na metodiku 0.8) a opravil je.

@@ -1102,5 +1102,121 @@ class ExportGate(unittest.TestCase):
         self.assertEqual(counts(), (0, 0))
 
 
+    # ---- T012: výchozí „bez verdiktu“ (unknown/not_researched) není schválitelná šedá ----
+
+    def placeholder(self, aid="a", number=1, state="draft"):
+        """Výchozí hodnoty verdiktu a důvodu: tak vzniká koncept bez verdiktu."""
+        self.db.execute("""INSERT INTO assessment
+            (assessment_id,species_id,form_id,version,workflow_state,review_due)
+            VALUES (?, 's1','f1',?,?,?)""", (aid, number, state, self.tomorrow))
+        for lang in ("cs", "en"):
+            self.db.execute("INSERT INTO assessment_text VALUES (?,?,'Test','Podmínka')", (aid, lang))
+
+    def legacy_approved_placeholder(self, aid="b", number=2):
+        """Historický vzor z dřívějších verzí: schválený placeholder (obejde kontroly nového schématu)."""
+        self.db.execute("DROP TRIGGER review_no_approval_of_placeholder")
+        self.db.execute("PRAGMA ignore_check_constraints = ON")
+        self.placeholder(aid, number, state="vet_approved")
+        self.db.execute("PRAGMA ignore_check_constraints = OFF")
+        self.db.execute("INSERT INTO review VALUES (?,?,'veterinary','Synthetic reviewer',"
+                        "'Test only','approve',?,NULL)", (f"r-{aid}", aid, self.today))
+
+    def test_default_placeholder_remains_possible_as_draft_and_source_checked(self):
+        self.placeholder()
+        self.assertEqual(self.publishable(), [])
+        self.db.execute("INSERT INTO review VALUES ('rs','a','source_check','Synthetic checker',"
+                        "NULL,'approve',?,NULL)", (self.today,))
+        self.db.execute("UPDATE assessment SET workflow_state='source_checked'")
+        self.db.execute("INSERT INTO review VALUES ('rr','a','veterinary','Synthetic reviewer',"
+                        "'Test only','return',?,NULL)", (self.today,))  # vrácení je možné
+        self.assertEqual(self.publishable(), [])
+        self.assertEqual(self.attention(), [])
+
+    def test_placeholder_cannot_be_marked_or_reviewed_as_approved(self):
+        self.placeholder()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE assessment SET workflow_state='vet_approved'")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.review()  # veterinární schválení placeholderu
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("""INSERT INTO assessment
+                (assessment_id,species_id,form_id,version,workflow_state,review_due)
+                VALUES ('n','s1','f2',1,'vet_approved',?)""", (self.tomorrow,))
+        # ani zpětné přepnutí schválené šedé na placeholder
+        self.db.execute("DELETE FROM assessment_text")
+        self.db.execute("DELETE FROM assessment")
+        self.assessment(verdict="unknown")
+        self.assertEqual(self.publishable(), ["a"])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute("UPDATE assessment SET unknown_reason='not_researched'")
+        self.assertEqual(self.publishable(), ["a"])
+
+    def test_legacy_approved_placeholder_is_not_eligible_or_releasable(self):
+        self.legacy_approved_placeholder("a", 1)
+        self.assertNotIn("a", self.eligible())
+        self.assertEqual(self.publishable(), [])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.release("a")
+        self.assertEqual(self.count("content_release_item"), 0)
+        self.assertIn("placeholder_marked_approved", self.attention())
+
+    def test_legacy_release_history_is_not_rewritten_but_is_flagged(self):
+        self.legacy_approved_placeholder("a", 1)
+        self.db.execute("DROP TRIGGER release_item_only_publishable")  # jako dřívější vydání
+        self.db.execute("DROP TRIGGER release_item_record_basis")
+        self.release("a")
+        self.assertEqual(self.count("content_release_item"), 1)  # historie zůstává
+        self.assertEqual(self.publishable(), [])                # další výběr placeholder nevydá
+        self.assertIn("released_placeholder_needs_review", self.attention())
+        self.assertEqual(self.count("content_release_item"), 1)
+
+    def test_explicit_grey_reviews_remain_eligible_only_with_valid_approval(self):
+        for reason in ("insufficient", "conflicting"):
+            with self.subTest(reason=reason, case="valid"), self.scenario():
+                self.assessment(verdict="unknown")
+                self.db.execute("UPDATE assessment SET unknown_reason=?", (reason,))
+                self.assertEqual(self.publishable(), ["a"])
+            broken = {
+                "no review": "DELETE FROM review",
+                "future review": "UPDATE review SET review_date=date('now','+1 day')",
+                "rejected": "INSERT INTO review VALUES ('rx','a','veterinary','R','Q','reject',"
+                            "date('now'),NULL)",
+                "returned": "INSERT INTO review VALUES ('rx','a','veterinary','R','Q','return',"
+                            "date('now'),NULL)",
+                "expired": "UPDATE assessment SET review_due=date('now','-1 day')",
+                "only source check": "UPDATE review SET role='source_check', qualification=NULL",
+                "not approved state": "UPDATE assessment SET workflow_state='draft'",
+            }
+            for name, sql in broken.items():
+                with self.subTest(reason=reason, case=name), self.scenario():
+                    self.assessment(verdict="unknown")
+                    self.db.execute("UPDATE assessment SET unknown_reason=?", (reason,))
+                    self.db.execute(sql)
+                    self.assertEqual(self.publishable(), [])
+
+    def test_placeholder_never_suppresses_valid_warning(self):
+        for verdict in ("unsafe", "caution"):
+            with self.subTest(verdict=verdict, kind="draft"), self.scenario():
+                self.warning(verdict)
+                self.placeholder("b", 2)
+                self.assertEqual(self.publishable(), ["a"])
+            with self.subTest(verdict=verdict, kind="legacy approved"), self.scenario():
+                self.warning(verdict)
+                self.legacy_approved_placeholder("b", 2)
+                self.assertEqual(self.publishable(), ["a"])
+                self.assertIn("placeholder_marked_approved", self.attention())
+
+    def test_placeholder_does_not_reveal_old_green_or_replace_it(self):
+        self.setup_green()
+        self.placeholder("b", 2)
+        self.assertEqual(self.publishable(), [])  # novější koncept stará zelená nenahradí ani neodkryje
+
+    def test_explicit_grey_is_not_derived_from_default_or_missing_sources(self):
+        self.placeholder()
+        self.assertEqual(self.db.execute(
+            "SELECT verdict, unknown_reason FROM assessment").fetchone(), ("unknown", "not_researched"))
+        self.assertEqual(self.publishable(), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Stav | **NÁVRH (draft)** – neschváleno, neprošlo veterinární kontrolou |
-| Verze | 0.8, 2026-12-11 |
-| Autor | Claude (návrh, opravy 0.3 až 0.8); Dot (technická revize 0.2, IKu Studio) |
+| Verze | 0.9, 2026-12-12 |
+| Autor | Claude (návrh, opravy 0.3 až 0.9); Dot (technická revize 0.2, IKu Studio) |
 | Schvaluje | Ivan (projekt), veterinární recenzent (odborná část – zatím neurčen) |
 | Vychází z | `CLAUDE.md` ve větvi `main` |
 
@@ -93,6 +93,9 @@ CREATE TABLE assessment (
   review_due     TEXT CHECK (review_due IS NULL OR date(review_due, '+0 days') IS review_due),
   UNIQUE (species_id, form_id, version),
   CHECK ((verdict = 'unknown') = (unknown_reason IS NOT NULL)),
+  -- Výchozí unknown/not_researched je interní „bez verdiktu“ (koncept, příprava podkladů),
+  -- nikdy schválený verdikt. Výslovně posouzená šedá je unknown/insufficient nebo conflicting.
+  CHECK (NOT (workflow_state = 'vet_approved' AND verdict = 'unknown' AND unknown_reason = 'not_researched')),
   CHECK (cross_species_warning = 0 OR verdict = 'unknown')
 );
 
@@ -197,6 +200,15 @@ CREATE TABLE content_release (
   approved_by  TEXT NOT NULL
 );
 
+-- Veterinární schválení nelze zapsat k interní hodnotě „bez verdiktu“.
+-- Vrácení či zamítnutí a kontrola zdroje (source_check) zůstávají možné.
+CREATE TRIGGER review_no_approval_of_placeholder BEFORE INSERT ON review
+WHEN NEW.role = 'veterinary' AND NEW.decision = 'approve'
+ AND EXISTS (SELECT 1 FROM assessment a
+             WHERE a.assessment_id = NEW.assessment_id
+               AND a.verdict = 'unknown' AND a.unknown_reason = 'not_researched')
+BEGIN SELECT RAISE(ABORT, 'a not_researched placeholder cannot be approved'); END;
+
 -- Ke shodě nestačí příznak: ověřený druh, forma a cesta expozice musejí souhlasit.
 CREATE VIEW v_direct_support AS
 SELECT a.assessment_id, c.source_id, c.evidence_group, c.claim_id
@@ -228,7 +240,7 @@ WHERE a.workflow_state = 'vet_approved'
   AND (SELECT COUNT(*) FROM assessment_text t WHERE t.assessment_id = a.assessment_id) = 2
   AND (
     -- Šedá se závažnou újmou téhož druhu a přesné formy (cesty) nemá platný verdikt.
-    (a.verdict = 'unknown'
+    (a.verdict = 'unknown' AND a.unknown_reason IN ('insufficient','conflicting')
      AND NOT EXISTS (SELECT 1 FROM claim h
                      WHERE h.finding = 'serious_harm' AND h.verified_by IS NOT NULL
                        AND h.matched_species_id = a.species_id AND h.matched_form_id = a.form_id))
@@ -414,6 +426,14 @@ WHERE g.verdict = 'safe_conditional'
                 AND NOT EXISTS (SELECT 1 FROM v_valid_reassessment r
                                 WHERE r.warning_assessment_id = w.assessment_id
                                   AND r.green_assessment_id = g.assessment_id))
+UNION
+SELECT a.species_id, a.form_id, 'placeholder_marked_approved'
+FROM assessment a
+WHERE a.verdict = 'unknown' AND a.unknown_reason = 'not_researched' AND a.workflow_state = 'vet_approved'
+UNION
+SELECT b.species_id, b.form_id, 'released_placeholder_needs_review'
+FROM content_release_item i JOIN assessment b ON b.assessment_id = i.assessment_id
+WHERE b.verdict = 'unknown' AND b.unknown_reason = 'not_researched'
 UNION
 SELECT g.species_id, g.form_id, 'grey_conflicts_with_verified_serious_harm'
 FROM assessment g
@@ -606,11 +626,34 @@ V 0.7 zelená, která po explicitním přehodnocení nahradila varování a byla
 
 **Neuzavřeno:** vše z posledního sloupce tabulky; správnost obsahu zdůvodnění a podkladu posuzuje jen člověk (technická způsobilost podkladu sama neprokazuje, že řeší důvod původního varování); šedá s ověřeným `conditional_risk` se neblokuje; šedé s upozorněním na jiný druh se pravidlo netýká. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
 
+
+### 2.2.7 Změny 0.9 (T012): „bez verdiktu“ není schválitelná šedá
+
+Nález T003 U1: výchozí `unknown`/`not_researched` šlo schválit, a tím se z konceptu mohl stát vydatelný šedý záznam „neposouzeno“. Pokus na schématu 0.8 to potvrdil: schválený placeholder prošel `v_publishable` i zápisem do `content_release_item`.
+
+**Mapování (interní reprezentace zůstává):**
+
+| Pojem | Reprezentace | Smí vzniknout | Export |
+|---|---|---|---|
+| bez verdiktu (koncept, příprava podkladů) | `unknown` + `not_researched` (výchozí), stav `draft` nebo `source_checked` | automaticky, výchozí hodnotou | nikdy |
+| výslovně posouzená šedá | `unknown` + `insufficient` nebo `conflicting`, schválená veterinární revizí | jen rozhodnutím recenzenta | ano, při splnění dosavadních podmínek |
+| zelená, oranžová, červená | `safe_conditional`, `caution`, `unsafe` | jen po recenzi | ano, při splnění dosavadních podmínek |
+
+**Změna.** (1) `CHECK` v `assessment` odmítne stav `vet_approved` pro `unknown`/`not_researched` při vložení i úpravě. (2) Trigger `review_no_approval_of_placeholder` odmítne veterinární `approve` u takového záznamu; `return`, `reject` a kontrola zdroje (`source_check`) zůstávají možné. (3) `v_eligible` pro šedou vyžaduje `insufficient` nebo `conflicting`. Placeholder tedy není způsobilý ani publikovatelný ani zapsatelný do nového vydání, i kdyby se v pracovních datech našel dříve schválený záznam (tuto situaci testy simulují obejitím kontrol). (4) `v_needs_attention` hlásí `placeholder_marked_approved` (schválený placeholder v datech) a `released_placeholder_needs_review` (placeholder již zapsaný ve vydání). Šedá se nikdy neodvozuje z výchozího stavu, z absence zdrojů ani z poznámky; stávající ochrany červené a oranžové, rizika, újmy, přehodnocení a historie se nemění. Rozpracovaný placeholder nepotlačí platné varování ani neodkryje starou zelenou.
+
+**Hranice.** Historické záznamy vydání se nepřepisují. Kontrola platí pro **další** výběr a vydání; kopie, které už jsou stažené offline a obsahují placeholder jako šedou, zůstávají beze změny, dokud lidská revize nevydá opravený obsah. Pokud byl placeholder už zapsán do vydání, platí podle 0.4 i dále, že dříve nahrazené varování se samo neoživí; případ je jen označen ve `v_needs_attention` k lidskému rozhodnutí. Změna `CHECK` se týká nově vytvářených databází; existující databáze vyžaduje samostatnou migraci, která zde není popsána ani provedena.
+
+**Pilotní šablona.** Pojmy z `docs/PILOT_PROTOCOL.md` (pole „neurčeno“) a z `docs/PILOT_DRY_RUN.md` (osa „bez_verdiktu“) odpovídají řádku „bez verdiktu“ v tabulce výše. Jejich sjednocení v šabloně je samostatný budoucí krok; tyto dokumenty se zde nemění.
+
+**Ověření 2026-12-12** (smyšlená data, Python 3.13, SQLite 3.53): všech 87 testů prošlo. Na schématu 0.8 (285c7e9) jsem navíc spustil krátký pokus: schválený placeholder byl publikovatelný a zapsal se do vydání; stejná sada testů tam končí 1 selháním a 4 chybami (část chyb vzniká proto, že testy odstraňují trigger, který v 0.8 neexistuje). Android ani starší verze SQLite ověřeny nebyly.
+
+**Co stále chybí:** odborné schválení, atomický export, ověřená offline aktualizace a stažení, migrace existujících databází, ochrana proti přímému zápisu a ostatní nálezy T003. Nic není veterinárně schváleno ani připraveno k produkčnímu exportu.
+
 ### 2.3 Chování aplikace
 
 | Situace | Zobrazení |
 |---|---|
-| Hodnocení neexistuje v exportu | šedá – „Neposouzeno“ |
+| Hodnocení neexistuje v exportu | šedá – „Neposouzeno“ (jde o nepřítomný záznam v aplikaci; interní koncept „bez verdiktu“ se nikdy neexportuje, viz 2.2.7) |
 | `unknown` / `insufficient` | šedá – „Nedostatek důkazů“ |
 | `unknown` / `conflicting` | šedá – „Zdroje se rozcházejí“ |
 | `cross_species_warning = 1` | šedá + zřetelné varování, že riziko je popsáno u jiného druhu |

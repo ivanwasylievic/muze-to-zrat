@@ -356,6 +356,82 @@ class TestContradictionRules(Base):
         self.assertBlocked(r, "CONTRADICTION_SINGLE_SIDE")
 
 
+class TestVerifierLinkedToChecker(Base):
+    """T015: verified_by u podpory a strany rozporu musí odpovídat check.checker_id."""
+
+    def test_other_verifier_than_checker_on_ordinary_support(self):
+        for i in (0, 1):
+            r = case1()
+            r["claims"][i]["verified_by"] = "K2"      # v poli F je K1
+            res = self.assertBlocked(r, "CLAIM_VERIFIER_MISMATCH")
+            self.assertEqual([b["path"] for b in res["blockers"]
+                              if b["code"] == "CLAIM_VERIFIER_MISMATCH"],
+                             [f"record.claims[{i}]"])
+
+    def test_other_verifier_on_each_side_of_former_valid_contradiction(self):
+        self.assertReady(contradiction_case())
+        for i in (0, 1):
+            r = contradiction_case()
+            r["claims"][i]["verified_by"] = "K2"
+            res = self.assertBlocked(r, "CLAIM_VERIFIER_MISMATCH")
+            self.assertNotIn("INFO_CONTRADICTION_FOR_REVIEW", res["info"])
+            self.assertEqual(res["info"], [])
+
+    def test_missing_or_invalid_checker_id(self):
+        for v in ("delete", None, "", "  ", "špatné id!", 5, ["K1"]):
+            r = case1()
+            if v == "delete":
+                del r["check"]["checker_id"]
+            else:
+                r["check"]["checker_id"] = v
+            res = self.assertBlocked(r)
+            self.assertIn("CLAIM_VERIFIER_MISMATCH", codes(res), v)
+
+    def test_missing_or_invalid_checker_blocks_contradiction_too(self):
+        r = contradiction_case()
+        del r["check"]["checker_id"]
+        res = self.assertBlocked(r, "CLAIM_VERIFIER_MISMATCH")
+        self.assertEqual(res["info"], [])
+
+    def test_author_as_checker_and_as_verifier(self):
+        r = case1()
+        r["check"]["checker_id"] = "P1"
+        self.assertBlocked(r, "CHECK_SAME_PERSON")
+        r = case1()
+        r["claims"][0]["verified_by"] = "P1"          # autor jako ověřovatel, kontrolor K1
+        self.assertBlocked(r, "SUPPORT_UNVERIFIED")
+        r = case1()
+        for c in r["claims"]:
+            c["verified_by"] = "P1"
+        r["check"]["checker_id"] = "P1"
+        self.assertBlocked(r, "CHECK_SAME_PERSON", "SUPPORT_UNVERIFIED")
+
+    def test_missing_verifier_stays_unverified_not_mismatch(self):
+        r = case1()
+        del r["claims"][0]["verified_by"]
+        res = self.assertBlocked(r, "SUPPORT_UNVERIFIED")
+        self.assertNotIn("CLAIM_VERIFIER_MISMATCH", codes(res))
+
+    def test_positive_support_and_real_contradiction_with_k1(self):
+        self.assertReady(case1())
+        self.assertReady(contradiction_case())
+
+    def test_documented_trace_needs_no_verifier(self):
+        r = case3_with_attempts()
+        self.assertNotIn("verified_by", r["claims"][1])
+        res = self.assertReady(r)
+        self.assertIn("INFO_TRACES_WITH_DOCUMENTED_GAP", res["info"])
+
+    def test_ids_never_echoed(self):
+        r = case1()
+        r["claims"][0]["verified_by"] = "ZZ9"
+        r["check"]["checker_id"] = "QQ8"
+        res = hc.check(r)
+        text = json.dumps(res, ensure_ascii=False)
+        for forbidden in ("ZZ9", "QQ8", "P1", "R1", "C1", "SP-A", "F-1"):
+            self.assertNotIn(forbidden, text)
+
+
 class TestIndependenceAndCheck(Base):
     def test_unknown_independence_needs_reason(self):
         r = case1()
@@ -533,9 +609,7 @@ class TestMissingAndMalformed(Base):
                 # „připraveno“ smí zůstat jen tehdy, když náhodná změna vstup vůbec nezměnila
                 # jediná výjimka: identifikátory bez vazeb na jiná pole smí být jiný platný řetězec
                 free_ids = (("case_id",), ("prepared_by",), ("next_owner",))
-                free_claim_verifier = p[0] == "claims" and p[2:] == ("verified_by",) \
-                    and r["claims"][p[1]]["verified_by"] == "x"   # jiná osoba než autor
-                if not ((p in free_ids and r[p[0]] == "x") or free_claim_verifier):
+                if not (p in free_ids and r[p[0]] == "x"):
                     self.assertEqual(r, base, p)
 
 

@@ -75,6 +75,7 @@ CODES = {
     # b)
     "SUPPORT_NOT_FULL_TEXT": "podpora bez plného textu",
     "SUPPORT_UNVERIFIED": "podpora bez ověření jinou osobou než autor",
+    "CLAIM_VERIFIER_MISMATCH": "ověřovatel tvrzení neodpovídá platnému kontrolorovi v poli F",
     "SUPPORT_HAS_TRACE_REASON": "podpora má uveden důvod nepoužitelnosti",
     "TRACE_AS_SUPPORT": "neověřená stopa zapsána jako podpora",
     "TRACE_AS_CONTRADICTION_SIDE": "neověřená stopa zapsána jako strana rozporu",
@@ -305,6 +306,13 @@ def _check(ctx, rec):
     if rec.get("work_note_separate") is not True:
         ctx.block("NOTE_NOT_SEPARATED", "record.work_note_separate")
 
+    # kontrolor z pole F (jen se přečte; samotné pole se hodnotí níže)
+    checker = None
+    chk0 = rec.get("check")
+    if isinstance(chk0, dict) and isinstance(chk0.get("checker_id"), str) \
+            and ID_RE.match(chk0["checker_id"]):
+        checker = chk0["checker_id"]
+
     # zdroje (A)
     sources = {}
     src_list = _list(ctx, rec.get("sources"), "record.sources") if "sources" in rec else None
@@ -374,9 +382,13 @@ def _check(ctx, rec):
         if ft is not None and form is not None:
             if (fm == "ano") != (ft == form) and fm in ("ano", "ne"):
                 ctx.block("MATCH_INCONSISTENT", f"{p}.form_match")
-        verified = ver_by is not None and preparer is not None and ver_by != preparer
+        by_other = ver_by is not None and preparer is not None and ver_by != preparer
+        # doložené ověření: ověřovatel je kontrolor z pole F a není autor
+        verified = by_other and checker is not None and ver_by == checker
+        mismatch = by_other and not verified
         claim = {"path": p, "source_id": sid, "relation": rel, "sm": sm, "fm": fm,
-                 "family": fam, "verified": verified, "has_verifier": ver_by is not None,
+                 "family": fam, "verified": verified, "by_other": by_other,
+                 "mismatch": mismatch,
                  "consistent": not (st is None or ft is None or species is None or form is None
                                     or (sm == "ano") != (st == species)
                                     or (fm == "ano") != (ft == form))}
@@ -436,7 +448,9 @@ def _check(ctx, rec):
             if not cl:
                 ctx.block("SUPPORT_WITHOUT_CLAIM", p)
             for c in cl:
-                if not c["verified"]:
+                if c["mismatch"]:
+                    ctx.block("CLAIM_VERIFIER_MISMATCH", c["path"])
+                elif not c["verified"]:
                     ctx.block("SUPPORT_UNVERIFIED", c["path"])
                 if c["sm"] != "ano":
                     ctx.block("SUPPORT_SPECIES_MISMATCH", c["path"])
@@ -452,7 +466,7 @@ def _check(ctx, rec):
                 implied.add("jiný druh")
             if any(c["fm"] != "ano" for c in cl):
                 implied.add("jiná forma")
-            if access == "full_text" and cl and not all(c["verified"] for c in cl):
+            if access == "full_text" and cl and not all(c["by_other"] for c in cl):
                 implied.add("neověřeno")
             if s["reasons"] and not implied.issubset(set(s["reasons"])):
                 ctx.block("TRACE_REASON_MISMATCH", p)

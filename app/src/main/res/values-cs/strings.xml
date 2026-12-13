@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Může to žrát?</string>
+    <string name="demo_banner">POUZE DEMOVERZE. Všechny položky a ukázky barev jsou smyšlené. Nepoužívej tuto aplikaci k rozhodování o krmení.</string>
+    <string name="species_label">Vyber druh zvířete</string>
+    <string name="species_dog">Pes</string>
+    <string name="species_cat">Kočka</string>
+    <string name="search_label">Hledej ukázkové položky</string>
+    <string name="loading">Načítám offline ukázku…</string>
+    <string name="load_error">Ukázku se nepodařilo načíst. Žádné hodnocení není k dispozici.</string>
+    <string name="no_results">Pro tento druh žádná ukázková položka neodpovídá.</string>
+    <string name="category_food">Potravina</string>
+    <string name="category_plant">Rostlina</string>
+    <string name="category_substance">Jiná látka</string>
+    <string name="back_to_catalog">Zpět na výsledky</string>
+    <string name="tone_green">Ukázka zelené · nejde o hodnocení</string>
+    <string name="tone_amber">Ukázka oranžové · nejde o hodnocení</string>
+    <string name="tone_red">Ukázka červené · nejde o hodnocení</string>
+    <string name="tone_grey">Ukázka šedé · nejde o hodnocení</string>
+    <string name="explanation_title">Vysvětlení</string>
+    <string name="explanation_demo">Barva ukazuje jen podobu rozhraní. Neříká, že je něco bezpečné, vhodné nebo nebezpečné.</string>
+    <string name="limits_title">Omezení</string>
+    <string name="limits_demo">Nejde o skutečnou položku, doporučení ke krmení ani veterinárně schválený závěr.</string>
+    <string name="sources_title">Zdroje</string>
+    <string name="sources_demo">K této smyšlené položce nejsou odborné zdroje.</string>
+    <string name="preview_footer">Offline ukázka · bez účtu, reklam a nákupů.</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Can They Eat It?</string>
+    <string name="demo_banner">DEMONSTRATION ONLY. All items and color examples are fictional. Do not use this app to decide what to feed.</string>
+    <string name="species_label">Choose an animal</string>
+    <string name="species_dog">Dog</string>
+    <string name="species_cat">Cat</string>
+    <string name="search_label">Search demo items</string>
+    <string name="loading">Loading the offline demo…</string>
+    <string name="load_error">The demo could not be loaded. No assessment is available.</string>
+    <string name="no_results">No demo items match for this animal.</string>
+    <string name="category_food">Food</string>
+    <string name="category_plant">Plant</string>
+    <string name="category_substance">Other substance</string>
+    <string name="back_to_catalog">Back to results</string>
+    <string name="tone_green">Green example · not an assessment</string>
+    <string name="tone_amber">Amber example · not an assessment</string>
+    <string name="tone_red">Red example · not an assessment</string>
+    <string name="tone_grey">Gray example · not an assessment</string>
+    <string name="explanation_title">Explanation</string>
+    <string name="explanation_demo">The color shows the interface only. It does not mean safe, suitable or dangerous.</string>
+    <string name="limits_title">Limitations</string>
+    <string name="limits_demo">No real item, feeding advice or veterinarian-approved conclusion is included.</string>
+    <string name="sources_title">Sources</string>
+    <string name="sources_demo">No expert sources apply to this fictional item.</string>
+    <string name="preview_footer">Offline demo · no account, ads or purchases.</string>
+</resources>

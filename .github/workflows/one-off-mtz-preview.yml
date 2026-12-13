@@ -1,0 +1,144 @@
+name: One-off offline Android preview QA
+
+on:
+  push:
+    branches:
+      - qa/mtz-preview-offline
+    paths:
+      - .github/workflows/one-off-mtz-preview.yml
+
+permissions: {}
+
+jobs:
+  emulator:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      PINNED_SOURCE: f7f7465f53eb0c1391b113ce7fc593aa2d8608f3
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - name: Check that Maven Central accepts requests from this runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for artifact in com/google/dagger/dagger/2.28.3/dagger-2.28.3.pom org/slf4j/slf4j-api/1.7.30/slf4j-api-1.7.30.pom; do
+            curl -fsS --max-time 15 --output /dev/null "https://repo.maven.apache.org/maven2/$artifact"
+          done
+      - name: Build pinned preview and its instrumentation tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          git init source
+          cd source
+          git fetch --depth=1 https://github.com/ivanwasylievic/muze-to-zrat.git "$PINNED_SOURCE"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PINNED_SOURCE"
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump permissions "$apk" > "$RUNNER_TEMP/mtz-permissions.txt"
+          cat "$RUNNER_TEMP/mtz-permissions.txt"
+          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)' "$RUNNER_TEMP/mtz-permissions.txt"; then
+            echo "Unexpected network permission" >&2
+            exit 1
+          fi
+
+      - name: Cold boot emulator, disconnect network and launch CZ and EN
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          image='system-images;android-35;default;x86_64'
+          "$sdkmanager" "$image" "emulator"
+          # Give the SDK tools and emulator the same explicit home, without runner defaults.
+          export HOME="$RUNNER_TEMP/mtz-emulator-home"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          unset ANDROID_SDK_HOME
+          mkdir -p "$ANDROID_AVD_HOME"
+          avd_path="$ANDROID_AVD_HOME/mtz-smoke.avd"
+          printf 'no\n' | "$avdmanager" create avd --name mtz-smoke --package "$image" --path "$avd_path" --force
+          test -s "$avd_path/config.ini"
+          # Some command-line tools put the sidecar in a different home even with --path.
+          # Rebuild it only if config.ini confirms the named AVD was actually created above.
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$avd_path" > "$ANDROID_AVD_HOME/mtz-smoke.ini"
+          emulator -list-avds | grep -Fx mtz-smoke
+          isolated="$RUNNER_TEMP/mtz-offline-emulator.sh"
+          cat > "$isolated" <<'ISOLATED'
+          set -euo pipefail
+          isolated_host() {
+            local interfaces
+            interfaces="$(ip -o link show | awk -F': ' '{print $2}')"
+            if [[ "$interfaces" != lo ]] || [[ -n "$(ip -4 route show default)" ]] ||
+                [[ -n "$(ip -6 route show default)" ]]; then
+              echo "Isolation failed: current namespace interfaces [$interfaces]" >&2
+              ip -4 route show >&2
+              ip -6 route show >&2
+              return 1
+            fi
+          }
+          isolated_host
+          echo 'Verified emulator host network namespace: loopback only, no IPv4 or IPv6 default route.'
+          emulator -avd mtz-smoke -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-audio -no-snapshot -no-boot-anim > "$RUNNER_TEMP/mtz-emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+          if ! timeout 240 bash -c 'adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'; then
+            tail -80 "$RUNNER_TEMP/mtz-emulator.log"
+            exit 1
+          fi
+          echo "Emulator API $(adb shell getprop ro.build.version.sdk | tr -d '\r'); source $PINNED_SOURCE"
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          offline() {
+            test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1 &&
+              isolated_host
+          }
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if offline; then break; fi
+            sleep 2
+          done
+          offline
+          echo 'Confirmed airplane mode on and host network isolated before installing.'
+          adb install source/app/build/outputs/apk/debug/app-debug.apk
+          adb install source/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          pkg=cz.ikustudio.muzetozrat
+          for locale in en cs; do
+            adb shell cmd locale set-app-locales "$pkg" --user 0 --locales "$locale"
+            adb shell cmd locale get-app-locales "$pkg" --user 0 | tee "$RUNNER_TEMP/mtz-locale.txt"
+            grep -F "[$locale]" "$RUNNER_TEMP/mtz-locale.txt"
+            adb shell am force-stop "$pkg"
+            adb shell am start -W -n "$pkg/.MainActivity" | tee "$RUNNER_TEMP/mtz-start.txt"
+            tr -d '\r' < "$RUNNER_TEMP/mtz-start.txt" | grep -Fx 'Status: ok'
+            # Compose assertions synchronize with the activity themselves. A shell XML
+            # snapshot can have no root during startup and isn't the panel test.
+            adb shell am force-stop "$pkg"
+            instrument_log="$RUNNER_TEMP/mtz-instrumentation-$locale.txt"
+            if ! timeout 240 adb shell am instrument -w -e class cz.ikustudio.muzetozrat.PreviewSmokeTest                 "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$instrument_log" ||
+                ! tr -d '\r' < "$instrument_log" | grep -Fx 'OK (2 tests)'; then
+              echo "$locale: Compose instrumentation did not complete successfully" >&2
+              adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
+              adb logcat -d -t 160 '*:W' >&2 || true
+              exit 1
+            fi
+            offline
+            echo "$locale: confirmed airplane mode and host network isolated after launch."
+          done
+          ISOLATED
+          sudo env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" \
+            ANDROID_EMULATOR_HOME="$ANDROID_EMULATOR_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            ANDROID_SERIAL="$ANDROID_SERIAL" JAVA_HOME="$JAVA_HOME" PATH="$PATH" \
+            RUNNER_TEMP="$RUNNER_TEMP" PINNED_SOURCE="$PINNED_SOURCE" \
+            unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" --preserve-environment -- bash "$2"' \
+            -- "$(id -un)" "$isolated"

@@ -15,6 +15,21 @@ Strojově nelze ověřit (výstup to vždy uvádí jako `manual_checks`): pravdi
 skutečnou existenci zdroje, skutečnou nezávislost důkazů, skutečnou identitu osob
 a kvalifikaci veterináře. Kontrola jen porovnává zadané identifikátory.
 
+Doklad rozporu (pole E). Je-li některé tvrzení ve vztahu `contradicts`, musí záznam
+obsahovat volitelný klíč `contradictions` se seznamem dokladů tvaru
+
+    {"contradiction_id": "X1",              # identifikátor dokladu
+     "code": "opačné zjištění",            # jeden z CONTRADICTION_CODES (formální štítek)
+     "has_description": true,               # popis existuje; text se sem NEUKLÁDÁ
+     "supports_claim_id": "T1",             # tvrzení ve vztahu `supports`
+     "contradicts_claim_id": "T2"}          # tvrzení ve vztahu `contradicts`, jiný zdroj
+
+Odkazy musí mířit na existující tvrzení správného typu ze dvou různých zdrojů; obě strany
+musí mít ověřený plný text, ověřovatele shodného s kontrolorem z pole F a přesný druh
+i formu. Každé tvrzení `contradicts` musí být v některém dokladu. U záznamů bez rozporu se
+klíč vynechá (nebo je prázdný seznam). Nástroj validuje jen formu a odkazy; zda si tvrzení
+věcně odporují, neposuzuje.
+
 Použití: python3 tools/pilot_handoff_check.py syntetický_vstup.json
 Návratový kód: 0 = formálně připraveno, 1 = blokováno, 2 = nelze načíst vstup.
 Do souboru nikdy nevkládejte skutečná data ani poznámky.
@@ -42,6 +57,7 @@ RELATIONS = ("supports", "contradicts", "context", "none")
 INDEPENDENCE = ("ano", "ne", "nelze určit")
 CHECK_OUTCOMES = ("ano", "ne", "část")
 ATTEMPT_OUTCOMES = ("nezískáno", "získáno")
+CONTRADICTION_CODES = ("opačné zjištění", "různá závažnost", "jiný")
 GAP_CODES = ("chybí zdroj pro druh", "chybí zdroj pro formu", "jen neověřená stopa",
              "zdroj nedostupný", "rozpor nelze posoudit", "jiná")
 UNUSABLE_REASONS = ("jen abstrakt", "útržek", "nedostupný", "typ other", "jiný druh",
@@ -102,6 +118,11 @@ CODES = {
     "NO_SUPPORT_NO_GAP": "žádná podpora a žádná zapsaná mezera",
     "CONTRADICTION_SINGLE_SIDE": "rozpor nemá dvě strany z různých zdrojů",
     "CONTRADICTION_SIDE_INVALID": "strana rozporu nemá ověřený plný text a přesné přiřazení",
+    "CONTRADICTION_UNDOCUMENTED": "tvrzení contradicts nemá doklad rozporu v poli E",
+    "CONTRADICTION_DOC_INCOMPLETE": "doklad rozporu nemá vyznačený popis",
+    "CONTRADICTION_REF_UNKNOWN": "doklad rozporu odkazuje na neexistující tvrzení",
+    "CONTRADICTION_REF_WRONG_TYPE": "odkaz v dokladu nemíří na tvrzení správného typu strany",
+    "CONTRADICTION_SAME_SOURCE": "obě strany dokladu pocházejí ze stejného zdroje",
     # g) a J
     "RESERVED_PREFILLED": "pole vyhrazené recenzentovi (G nebo H) je předvyplněno",
     "NOTE_IN_RECORD": "pracovní poznámka je uvnitř záznamu",
@@ -128,7 +149,7 @@ MANUAL_CHECKS = ("MANUAL_CLAIM_TRUTH", "MANUAL_SOURCE_EXISTENCE", "MANUAL_TRUE_I
 TOP_REQUIRED = ("case_id", "version", "species_id", "form_id", "prepared_by", "status",
                 "next_owner", "sources", "claims", "independence", "gaps", "check",
                 "work_note_separate")
-TOP_OPTIONAL = ("return_reason", "review", "result")
+TOP_OPTIONAL = ("return_reason", "review", "result", "contradictions")
 SOURCE_KEYS = ("source_id", "source_type", "access_level", "date_accessed", "has_title",
                "has_origin", "has_url_or_doi", "use", "unusable_reasons")
 CLAIM_KEYS = ("claim_id", "source_id", "finding", "evidence_kind", "species_tested",
@@ -138,6 +159,8 @@ CLAIM_OPTIONAL = ("family", "verified_by")
 INDEP_KEYS = ("status", "reason_recorded")
 GAP_KEYS = ("gap_id", "code", "has_description")
 GAP_OPTIONAL = ("source_id", "attempts")
+CONTRA_KEYS = ("contradiction_id", "code", "has_description", "supports_claim_id",
+               "contradicts_claim_id")
 ATTEMPT_KEYS = ("date", "free_route", "outcome")
 CHECK_KEYS = ("checker_id", "date", "outcome")
 REVIEW_KEYS = ("reviewer", "qualification", "date", "decision", "valid_until")
@@ -392,6 +415,7 @@ def _check(ctx, rec):
                  "consistent": not (st is None or ft is None or species is None or form is None
                                     or (sm == "ano") != (st == species)
                                     or (fm == "ano") != (ft == form))}
+        claim["id"] = cid
         claims.append(claim)
         if sid is not None:
             if sid not in sources:
@@ -498,16 +522,66 @@ def _check(ctx, rec):
         ctx.block("NO_SUPPORT_NO_GAP", "record.gaps")
 
     # f) skutečný rozpor
+    def side_ok(c):
+        src = sources.get(c["source_id"])
+        return (src is not None and src["use"] == "support" and src["access"] == "full_text"
+                and c["verified"] and c["sm"] == "ano" and c["fm"] == "ano" and c["consistent"])
+
+    by_id = {}
+    for c in claims:
+        if c["id"] is not None:
+            by_id.setdefault(c["id"], c)
+    covered = set()
+    if rec.get("contradictions") is not None:
+        dl = _list(ctx, rec["contradictions"], "record.contradictions")
+        dids = set()
+        for i, d in enumerate(dl or []):
+            p = f"record.contradictions[{i}]"
+            dd = _dict(ctx, d, p)
+            if dd is None:
+                continue
+            _keys(ctx, dd, p, CONTRA_KEYS)
+            did = _id(ctx, dd, "contradiction_id", p)
+            if did is not None:
+                if did in dids:
+                    ctx.block("DUPLICATE_ID", f"{p}.contradiction_id")
+                dids.add(did)
+            _enum(ctx, dd, "code", p, CONTRADICTION_CODES)
+            if _bool(ctx, dd, "has_description", p) is False:
+                ctx.block("CONTRADICTION_DOC_INCOMPLETE", p)
+            sup_id = _id(ctx, dd, "supports_claim_id", p)
+            con_id = _id(ctx, dd, "contradicts_claim_id", p)
+            sup = by_id.get(sup_id) if sup_id is not None else None
+            con = by_id.get(con_id) if con_id is not None else None
+            if sup_id is not None and sup is None:
+                ctx.block("CONTRADICTION_REF_UNKNOWN", f"{p}.supports_claim_id")
+            if con_id is not None and con is None:
+                ctx.block("CONTRADICTION_REF_UNKNOWN", f"{p}.contradicts_claim_id")
+            typed = True
+            if sup is not None and sup["relation"] != "supports":
+                ctx.block("CONTRADICTION_REF_WRONG_TYPE", f"{p}.supports_claim_id")
+                typed = False
+            if con is not None and con["relation"] != "contradicts":
+                ctx.block("CONTRADICTION_REF_WRONG_TYPE", f"{p}.contradicts_claim_id")
+                typed = False
+            if sup is not None and con is not None and typed:
+                if sup["source_id"] is not None and sup["source_id"] == con["source_id"]:
+                    ctx.block("CONTRADICTION_SAME_SOURCE", p)
+                else:
+                    covered.add(con["path"])
+                    if not side_ok(sup) or not side_ok(con):
+                        ctx.block("CONTRADICTION_SIDE_INVALID", p)
+
     contra = [c for c in claims if c["relation"] == "contradicts"]
     if contra:
         sides = [c for c in claims if c["relation"] in ("supports", "contradicts")
                  and c["source_id"] in sources and sources[c["source_id"]]["use"] == "support"]
         for c in contra:
             src = sources.get(c["source_id"])
-            ok = (src is not None and src["use"] == "support" and src["access"] == "full_text"
-                  and c["verified"] and c["sm"] == "ano" and c["fm"] == "ano" and c["consistent"])
-            if not ok and (src is None or src["use"] != "trace"):
+            if not side_ok(c) and (src is None or src["use"] != "trace"):
                 ctx.block("CONTRADICTION_SIDE_INVALID", c["path"])
+            if c["path"] not in covered:
+                ctx.block("CONTRADICTION_UNDOCUMENTED", c["path"])
         if len({c["source_id"] for c in sides}) < 2:
             ctx.block("CONTRADICTION_SINGLE_SIDE", "record.claims")
         else:

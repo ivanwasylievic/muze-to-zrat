@@ -107,6 +107,22 @@ def contradiction_case():
     r["claims"] = [clm("T1", "F-1", relation="supports", family="FAM-1", finding="suitable"),
                    clm("T2", "F-2", relation="contradicts", family="FAM-2",
                        finding="serious_harm")]
+    r["contradictions"] = [doc("X1", "T1", "T2")]
+    return r
+
+
+def doc(did, sup, con, code="opačné zjištění", described=True):
+    """Doklad rozporu v poli E: kód, přítomnost popisu a odkazy na obě tvrzení."""
+    return {"contradiction_id": did, "code": code, "has_description": described,
+            "supports_claim_id": sup, "contradicts_claim_id": con}
+
+
+def three_source_contradiction():
+    """Dvě rozporná tvrzení (F-2, F-3) proti jedné podpoře (F-1)."""
+    r = contradiction_case()
+    r["sources"].append(src("F-3", stype="peer_reviewed"))
+    r["claims"].append(clm("T3", "F-3", relation="contradicts", family="FAM-3",
+                           finding="serious_harm"))
     return r
 
 
@@ -432,6 +448,166 @@ class TestVerifierLinkedToChecker(Base):
             self.assertNotIn(forbidden, text)
 
 
+class TestContradictionDocumentation(Base):
+    """T016: skutečný rozpor se předává jen s dokladem v poli E (podmínka f)."""
+
+    def blocked(self, r, *c):
+        res = self.assertBlocked(r, *c)
+        self.assertEqual(res["info"], [])
+        self.assertNotIn("INFO_CONTRADICTION_FOR_REVIEW", json.dumps(res))
+        return res
+
+    def test_two_eligible_claims_without_documentation_are_blocked(self):
+        for mode in ("delete", None, []):
+            r = contradiction_case()
+            if mode == "delete":
+                del r["contradictions"]
+            else:
+                r["contradictions"] = mode
+            self.blocked(r, "CONTRADICTION_UNDOCUMENTED")
+
+    def test_general_gap_or_marking_is_not_documentation(self):
+        r = contradiction_case()
+        del r["contradictions"]
+        r["gaps"] = [{"gap_id": "G1", "code": "rozpor nelze posoudit", "has_description": True}]
+        self.blocked(r, "CONTRADICTION_UNDOCUMENTED")
+
+    def test_documentation_without_code_or_description(self):
+        r = contradiction_case()
+        del r["contradictions"][0]["code"]
+        self.blocked(r, "FIELD_MISSING")
+        r = contradiction_case()
+        r["contradictions"][0]["code"] = "libovolný text"
+        self.blocked(r, "FIELD_VALUE")
+        r = contradiction_case()
+        r["contradictions"][0]["has_description"] = False
+        self.blocked(r, "CONTRADICTION_DOC_INCOMPLETE")
+        r = contradiction_case()
+        del r["contradictions"][0]["has_description"]
+        self.blocked(r, "FIELD_MISSING")
+
+    def test_unknown_or_malformed_reference(self):
+        for k in ("supports_claim_id", "contradicts_claim_id"):
+            r = contradiction_case()
+            r["contradictions"][0][k] = "T99"
+            self.blocked(r, "CONTRADICTION_REF_UNKNOWN")
+            r = contradiction_case()
+            r["contradictions"][0][k] = "špatné id!"
+            self.blocked(r, "ID_FORMAT")
+            r = contradiction_case()
+            del r["contradictions"][0][k]
+            self.blocked(r, "FIELD_MISSING")
+
+    def test_same_source_twice(self):
+        r = contradiction_case()
+        r["claims"].append(clm("T3", "F-1", relation="contradicts", family="FAM-1",
+                               finding="serious_harm"))
+        r["contradictions"] = [doc("X1", "T1", "T3"), doc("X2", "T1", "T2")]
+        self.blocked(r, "CONTRADICTION_SAME_SOURCE")
+
+    def test_mere_trace_is_not_documentation(self):
+        r = case3_with_attempts()
+        r["claims"][1]["relation"] = "contradicts"      # stopa z abstraktu jako strana
+        r["contradictions"] = [doc("X1", "T4", "T5")]
+        self.blocked(r, "TRACE_AS_CONTRADICTION_SIDE")
+        r = case3_with_attempts()                      # odkaz na stopu s vztahem context
+        r["contradictions"] = [doc("X1", "T4", "T5")]
+        self.blocked(r, "CONTRADICTION_REF_WRONG_TYPE")
+
+    def test_wrong_side_types(self):
+        r = contradiction_case()
+        r["contradictions"] = [doc("X1", "T2", "T1")]               # prohozené strany
+        self.blocked(r, "CONTRADICTION_REF_WRONG_TYPE", "CONTRADICTION_UNDOCUMENTED")
+        r = contradiction_case()
+        r["contradictions"] = [doc("X1", "T1", "T1")]               # dvakrát supports
+        self.blocked(r, "CONTRADICTION_REF_WRONG_TYPE")
+        r = contradiction_case()
+        r["claims"][0]["relation"] = "contradicts"
+        r["contradictions"] = [doc("X1", "T2", "T2")]               # dvakrát contradicts
+        self.blocked(r, "CONTRADICTION_REF_WRONG_TYPE")
+
+    def test_verifier_mismatch_on_either_side(self):
+        for i in (0, 1):
+            r = contradiction_case()
+            r["claims"][i]["verified_by"] = "K2"
+            self.blocked(r, "CLAIM_VERIFIER_MISMATCH", "CONTRADICTION_SIDE_INVALID")
+
+    def test_inexact_side_is_invalid_in_documentation(self):
+        r = contradiction_case()
+        r["claims"][0].update(form_match="částečně")
+        self.blocked(r, "CONTRADICTION_SIDE_INVALID")
+        r = contradiction_case()
+        r["sources"][0]["access_level"] = "abstract"
+        self.blocked(r, "CONTRADICTION_SIDE_INVALID")
+
+    def test_uncovered_contradicting_claim(self):
+        r = three_source_contradiction()
+        res = self.blocked(r, "CONTRADICTION_UNDOCUMENTED")
+        self.assertEqual([b["path"] for b in res["blockers"]
+                          if b["code"] == "CONTRADICTION_UNDOCUMENTED"], ["record.claims[2]"])
+
+    def test_every_contradicting_claim_needs_its_pair(self):
+        r = three_source_contradiction()
+        r["contradictions"].append(doc("X2", "T1", "T3"))
+        res = self.assertReady(r)
+        self.assertIn("INFO_CONTRADICTION_FOR_REVIEW", res["info"])
+
+    def test_complete_pair_ready_without_verdict(self):
+        res = self.assertReady(contradiction_case())
+        flat = json.dumps(res, ensure_ascii=False)
+        for forbidden in ("verdict", "zelená", "oranžová", "červená", "šedá"):
+            self.assertNotIn(forbidden, flat)
+
+    def test_no_artificial_documentation_for_records_without_contradiction(self):
+        self.assertReady(case1())
+        self.assertReady(case3_with_attempts())
+        for v in ([],):
+            r = case1()
+            r["contradictions"] = v
+            self.assertReady(r)
+
+    def test_documentation_without_any_contradicting_claim(self):
+        r = case1()
+        r["contradictions"] = [doc("X1", "T1", "T2")]
+        self.blocked(r, "CONTRADICTION_REF_WRONG_TYPE")
+
+    def test_duplicate_id_unknown_key_note_and_no_echo(self):
+        r = three_source_contradiction()
+        r["contradictions"].append(doc("X1", "T1", "T3"))
+        self.blocked(r, "DUPLICATE_ID")
+        r = contradiction_case()
+        r["contradictions"][0]["extra"] = 1
+        self.blocked(r, "FIELD_UNKNOWN")
+        r = contradiction_case()
+        r["contradictions"][0]["note"] = SECRET
+        res = self.blocked(r, "NOTE_IN_RECORD")
+        self.assertNotIn(SECRET, json.dumps(res, ensure_ascii=False))
+        r = contradiction_case()
+        r["contradictions"][0]["code"] = SECRET
+        r["contradictions"][0]["supports_claim_id"] = SECRET + "!"
+        res = hc.check(r)
+        self.assertFalse(res["ready_for_handover"])
+        self.assertNotIn(SECRET, json.dumps(res, ensure_ascii=False))
+
+    def test_valid_looking_ids_are_never_echoed(self):
+        for k in ("supports_claim_id", "contradicts_claim_id"):
+            r = contradiction_case()
+            r["contradictions"][0][k] = "ZZ9"           # platný tvar, ale neexistuje
+            res = self.blocked(r, "CONTRADICTION_REF_UNKNOWN")
+            text = json.dumps(res, ensure_ascii=False)
+            for forbidden in ("ZZ9", "X1", "T1", "T2", "F-1", "F-2", "K1", "P1"):
+                self.assertNotIn(forbidden, text)
+
+    def test_input_not_mutated_and_no_recommendation_when_blocked(self):
+        r = contradiction_case()
+        del r["contradictions"]
+        before = copy.deepcopy(r)
+        res = hc.check(r)
+        self.assertEqual(r, before)
+        self.assertFalse(res["ready_for_handover"])
+        self.assertEqual(res["info"], [])
+
+
 class TestIndependenceAndCheck(Base):
     def test_unknown_independence_needs_reason(self):
         r = case1()
@@ -584,9 +760,7 @@ class TestMissingAndMalformed(Base):
 
     def test_random_mutations_never_crash_and_never_ready_by_accident(self):
         rnd = random.Random(20261212)
-        junk = [None, "", "x", 0, -1, 3.5, [], {}, [1], {"a": 1}, True, False]
-        base = case1()
-
+        junk = [None, "", "špatná hodnota!", 0, -1, 3.5, [], {}, [1], {"a": 1}, True, False]
         def paths(o, pre=()):
             yield pre
             if isinstance(o, dict):
@@ -595,10 +769,12 @@ class TestMissingAndMalformed(Base):
             elif isinstance(o, list):
                 for i, v in enumerate(o):
                     yield from paths(v, pre + (i,))
-        allp = [p for p in paths(base) if p]
-        for _ in range(600):
+        bases = [case1(), contradiction_case()]
+        allp = [(i, p) for i, b in enumerate(bases) for p in paths(b) if p]
+        for _ in range(1200):
+            bi, p = rnd.choice(allp)
+            base = bases[bi]
             r = copy.deepcopy(base)
-            p = rnd.choice(allp)
             cur = r
             for k in p[:-1]:
                 cur = cur[k]
@@ -607,10 +783,12 @@ class TestMissingAndMalformed(Base):
             self.assertNotIn("INTERNAL_ERROR", codes(res), p)
             if res["ready_for_handover"]:
                 # „připraveno“ smí zůstat jen tehdy, když náhodná změna vstup vůbec nezměnila
-                # jediná výjimka: identifikátory bez vazeb na jiná pole smí být jiný platný řetězec
-                free_ids = (("case_id",), ("prepared_by",), ("next_owner",))
-                if not (p in free_ids and r[p[0]] == "x"):
-                    self.assertEqual(r, base, p)
+                # výjimky: pole bez vlivu na výsledek
+                if p == ("independence", "reason_recorded") and r[p[0]][p[1]] is False:
+                    continue   # důvod se vyžaduje jen u „nelze určit“, ne u „ano“
+                if bi == 1 and p == ("claims", 1, "family"):
+                    continue   # rodina strany contradicts se do nezávislosti podpor nepočítá
+                self.assertEqual(r, base, p)
 
 
 class TestResultContract(Base):

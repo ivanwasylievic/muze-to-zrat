@@ -165,7 +165,7 @@ Záznam lze předat (stav `předáno_recenzentovi`), **jen pokud platí vše z n
 - **d)** pole C je u každého tvrzení vyhodnoceno a žádné tvrzení pro jiný druh či formu není použito jako podpora;
 - **e)** pole D je posouzeno nebo označeno „nelze určit“ s důvodem;
 - **f)** každá mezera a každý rozpor v poli E má kód a popis; „skutečný rozpor“ splňuje definici níže;
-- **g)** pole G a H jsou **prázdná** (nic nepředvyplněno) a pole J je oddělené;
+- **g)** pole G a H jsou **prázdná** (nic nepředvyplněno) a pole J je oddělené; podmínka kontroluje prázdnost, nevyžaduje G a H vyplnit, ty vyplňuje výhradně recenzent až po předání;
 - **h)** stav práce je `zdroje_zkontrolovány` a je určen vlastník dalšího kroku.
 
 ### Eskalace rozporu a neověřených stop

@@ -1,0 +1,26 @@
+name: Android preview
+on:
+  push:
+    branches: [dot/android-preview-mvp]
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select JDK 17 and verify tools
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/platforms/android-35"
+      - name: Lint, test and build debug APK
+        run: ./gradlew --no-daemon :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Record exact APK digest without publishing an artifact
+        run: |
+          git rev-parse HEAD
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          stat -c '%s bytes' app/build/outputs/apk/debug/app-debug.apk
